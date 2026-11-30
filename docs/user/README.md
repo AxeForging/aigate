@@ -637,6 +637,34 @@ mask_stdout:
 
 Project config merges with global (extends, does not replace).
 
+## Windows
+
+On Windows (10/11, 64-bit) a session runs in an AppContainer inside a Job object. An AppContainer
+reaches nothing you own unless an access list names it, so the rules read the other way round:
+
+| | Windows |
+|---|---|
+| Files | Only the working directory, `allowed_paths` and `--allow-path` are reachable (read and write), plus the program's own folder (read and run) and a private temp folder. There is no "scope off". |
+| `--allow-read FILE` | Windows only: a file the session may read but not change. |
+| `--allow-path \\.\pipe\NAME` | A named pipe the session may connect to. It can't serve the pipe, so a client inside must open it without `GENERIC_WRITE` (ask for read, write and attributes; not `FILE_CREATE_PIPE_INSTANCE`). |
+| `deny_read` | Enforced, also for a file that appears while the session runs (within a second). |
+| `deny_exec` | Enforced for your own programs. Windows' own (`curl.exe`, `ssh.exe` in System32) can't be blocked without administrator rights; `aigate doctor` lists them. `aigate run -- curl` itself is still refused. |
+| Network | **None by default.** Windows can't filter by host, so `allow_net` is not applied. `windows_allow_network: true` in `~/.aigate/config.yaml` (never in a project's `.aigate.yaml`) gives sessions the whole network. |
+| `--port`, resource limits, judge inside a session | Not available. |
+
+**One-time setup.** git, node and `.cmd` programs stat every folder above the one they work in, and
+Windows doesn't let an AppContainer stat `C:\` or `C:\Users`. `aigate setup`, once, from an
+administrator terminal, adds a stat-only entry (no listing, no reading) for app containers on those
+folders; `aigate doctor` says when it is missing.
+
+**What stays on disk.** The first session in a folder writes one access-list entry on it and on each
+allowed path (Windows then works through every file under it, which takes a while on a large
+repository; later sessions start at once). The entries name a capability that only a session started
+by aigate for that path holds, so they give nothing to anyone else, and a rule you take out applies
+on the next run. `~/.aigate/appcontainer.json` lists them; `aigate reset --force` removes them all,
+lets `deny_read` paths inherit again and deletes the AppContainer profiles, also after aigate was
+killed half way.
+
 ## How It Works
 
 ### File isolation

@@ -45,14 +45,19 @@ type MaskStdout struct {
 // outside $HOME stay read-only (required to execute anything). Empty means
 // legacy behavior (home fully accessible).
 type Config struct {
-	Group          string         `yaml:"group"`
-	User           string         `yaml:"user"`
-	DenyRead       []string       `yaml:"deny_read"`
-	DenyExec       []string       `yaml:"deny_exec"`
-	AllowNet       []string       `yaml:"allow_net"`
-	AllowedPaths   []string       `yaml:"allowed_paths"`
-	ResourceLimits ResourceLimits `yaml:"resource_limits"`
-	MaskStdout     MaskStdout     `yaml:"mask_stdout"`
+	Group    string   `yaml:"group"`
+	User     string   `yaml:"user"`
+	DenyRead []string `yaml:"deny_read"`
+	DenyExec []string `yaml:"deny_exec"`
+	AllowNet []string `yaml:"allow_net"`
+	// WindowsAllowNetwork gives Windows sessions the whole network. Windows
+	// can't filter by host, so there allow_net is not applied and sessions
+	// have no network unless this is set. Global config only: a cloned repo
+	// must not be able to open the network.
+	WindowsAllowNetwork bool           `yaml:"windows_allow_network,omitempty"`
+	AllowedPaths        []string       `yaml:"allowed_paths"`
+	ResourceLimits      ResourceLimits `yaml:"resource_limits"`
+	MaskStdout          MaskStdout     `yaml:"mask_stdout"`
 
 	// Identities are only read from the global config; a project
 	// .aigate.yaml may not set them (a cloned repo must not pick one).
@@ -133,6 +138,9 @@ type SandboxProfile struct {
 	// UnsetEnv are extra variables removed inside the sandbox (e.g. judge
 	// provider credentials, which must stay outside).
 	UnsetEnv []string
+	// ReadPaths are files a Windows session may read but not change
+	// (aigate run --allow-read).
+	ReadPaths []string
 	// Ports are published from the sandbox to the host's 127.0.0.1 (Linux
 	// with its own network namespace; elsewhere the network is shared).
 	Ports []int

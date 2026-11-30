@@ -1,0 +1,39 @@
+name: Windows
+
+# Every PR and push to main (free on public repos), or by hand:
+#   gh workflow run windows.yml --ref <branch>
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.10'
+          cache: true
+      - name: Unit tests (AppContainer)
+        run: go test -count=1 ./...
+      - name: Doctor
+        shell: bash
+        run: go build -o "$RUNNER_TEMP/aigate.exe" . && "$RUNNER_TEMP/aigate.exe" doctor
+      # The runner is an administrator, so setup can open C:\ and C:\Users to a stat.
+      - name: git and node run inside a session
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/aigate.exe" init
+          "$RUNNER_TEMP/aigate.exe" setup
+          "$RUNNER_TEMP/aigate.exe" run -- git status --short
+          "$RUNNER_TEMP/aigate.exe" run -- node -e "console.log(require('fs').realpathSync('.'))"

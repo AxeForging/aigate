@@ -4,7 +4,7 @@
   <img src="docs/banner.png" alt="AiGate" width="400">
   <p>
     <img src="https://img.shields.io/badge/Go-1.26%2B-00ADD8?style=flat-square&logo=go" alt="Go Version">
-    <img src="https://img.shields.io/badge/OS-Linux%20%7C%20macOS%20%7C%20WSL-darkblue?style=flat-square" alt="OS Support">
+    <img src="https://img.shields.io/badge/OS-Linux%20%7C%20macOS%20%7C%20Windows-darkblue?style=flat-square" alt="OS Support">
     <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="License">
   </p>
 </div>
@@ -34,7 +34,7 @@ aigate serve                 # local dashboard: every block, verdict and overrid
 
 ## Why
 
-App-level permissions (`.claudeignore`, `permissions.deny`) can be bypassed. aigate uses the OS kernel as the trust boundary — bubblewrap namespaces on Linux, Seatbelt on macOS — so a confused or prompt-injected agent can't talk its way past it.
+App-level permissions (`.claudeignore`, `permissions.deny`) can be bypassed. aigate uses the OS kernel as the trust boundary — bubblewrap namespaces on Linux, Seatbelt on macOS, an AppContainer on Windows — so a confused or prompt-injected agent can't talk its way past it.
 
 ## How it fits together
 
@@ -83,4 +83,4 @@ Everything else: `aigate --help`, `aigate help-ai`.
 - **Users** — [docs/user/README.md](docs/user/README.md): setup, every command, config, identities, judge, troubleshooting
 - **AI assistants / contributors** — [docs/AI/README.md](docs/AI/README.md): architecture, design decisions, testing (`make test`, `make test-vm DISTRO=all`)
 
-Tested on Fedora, Ubuntu, Debian, Arch, Rocky and macOS. MIT — see [LICENSE](LICENSE).
+Tested on Fedora, Ubuntu, Debian, Arch, Rocky, macOS and Windows 11 ([what differs there](docs/user/README.md#windows)). MIT — see [LICENSE](LICENSE).

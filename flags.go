@@ -45,6 +45,12 @@ var allowPathFlag = cli.StringSliceFlag{
 	Usage: "Session-only scope path (repeatable); with scope active, only the workdir and allowed paths are accessible",
 }
 
+// Windows only (run's flags add it there): elsewhere --allow-path is how a file gets in.
+var allowReadFlag = cli.StringSliceFlag{
+	Name:  "allow-read",
+	Usage: "Session-only file the sandbox may read but not change (repeatable)",
+}
+
 var portFlag = cli.StringSliceFlag{
 	Name:  "port",
 	Usage: "Make a server started inside reachable at localhost:PORT on your machine (repeatable), e.g. --port 3000",

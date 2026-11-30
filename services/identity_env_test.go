@@ -81,7 +81,7 @@ func TestSingleQuote(t *testing.T) {
 
 func TestIdentityEnv_DefaultClaudeDirLeavesConfigDirUnset(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	set, unset := identityEnv(&domain.ResolvedIdentity{Name: "personal", Identity: domain.Identity{
 		ClaudeDir: home + "/.claude", GhDir: home + "/.config/gh",
 	}})

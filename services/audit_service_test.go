@@ -11,7 +11,7 @@ import (
 )
 
 func TestAuditService_LogAndRecent(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	configSvc := NewConfigService()
 	auditSvc := NewAuditService(configSvc)
 
@@ -66,7 +66,7 @@ func TestAuditWriter_TUIOutput(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
+			setHome(t, t.TempDir())
 			svc := NewAuditService(NewConfigService())
 			w := NewAuditWriter(io.Discard, svc, domain.SandboxProfile{WorkDir: "/w"}, "claude", nil, "stdout")
 			for chunk := range slices.Chunk([]byte(tc.output), 512) {
@@ -115,7 +115,7 @@ func TestCleanAuditText(t *testing.T) {
 // TestAuditService_RecentDropsJudgeEchoes: a judge message captured from the
 // session output by older versions isn't counted as a second block.
 func TestAuditService_RecentDropsJudgeEchoes(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	svc := NewAuditService(NewConfigService())
 	p := domain.SandboxProfile{WorkDir: "/w"}
 	svc.LogBlocked(p, "claude", nil, "deny_exec", "stdout", "[aigate] blocked Bash git push — judge: clef judged this unsafe")

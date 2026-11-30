@@ -13,7 +13,7 @@ import (
 func identityHome(t *testing.T) (home string, cfg *domain.Config) {
 	t.Helper()
 	home = t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	for _, d := range []string{".claude-work", ".config/gh-work", ".claude", ".config/gh", "work/api", "oss"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
 			t.Fatal(err)
@@ -221,7 +221,7 @@ func TestEffectiveAllowedPaths_DropsBroadDefaultsAndAddsIdentityDirs(t *testing.
 			t.Errorf("broad default %s must be dropped under an identity: %v", broad, got)
 		}
 	}
-	for _, want := range []string{home + "/.claude-work", home + "/.config/gh-work", home + "/.cache"} {
+	for _, want := range []string{filepath.Join(home, ".claude-work"), filepath.Join(home, ".config", "gh-work"), filepath.Join(home, ".cache")} {
 		if !containsString(got, want) {
 			t.Errorf("want %s in %v", want, got)
 		}
@@ -309,7 +309,7 @@ func TestEffectiveAllowedPaths_DefaultClaudeDirOwnsSettingsFile(t *testing.T) {
 	svc := NewIdentityService()
 	personal, _ := svc.Resolve(cfg, "personal", home)
 	got, err := svc.EffectiveAllowedPaths(cfg, personal, home)
-	if err != nil || !containsString(got, home+"/.claude.json") {
+	if err != nil || !containsString(got, filepath.Join(home, ".claude.json")) {
 		t.Fatalf("default-dir identity should get ~/.claude.json, got %v err=%v", got, err)
 	}
 
@@ -331,7 +331,7 @@ func TestResolve_SymlinkedHomeMatchesBinding(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Skipf("symlinks unsupported: %v", err)
 	}
-	t.Setenv("HOME", link)
+	setHome(t, link)
 	if err := os.MkdirAll(filepath.Join(real, "work", "api"), 0o755); err != nil {
 		t.Fatal(err)
 	}

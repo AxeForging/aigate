@@ -13,7 +13,7 @@ import (
 // person or agent could see it.
 func TestJudge_ProviderTokenNeverLeaks(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	const canary = "canary-provider-token-r7"
 	t.Setenv("AIGATE_CF_ACCOUNT", "acct-r7")
 	t.Setenv("AIGATE_CF_TOKEN", canary)

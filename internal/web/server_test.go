@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AxeForging/aigate/internal/testhome"
 )
 
 // webHome is a temp HOME with two identities and an audit log that holds an
@@ -17,7 +19,7 @@ import (
 func webHome(t *testing.T) (srv *httptest.Server, canary string) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	canary = "gh" + "p_" + strings.Repeat("C", 36)
 	for _, d := range []string{".claude-work", ".config/gh-work", ".claude", ".config/gh", "work"} {
 		if err := os.MkdirAll(filepath.Join(home, d), 0o700); err != nil {
@@ -122,7 +124,7 @@ func TestDashboard_NeverShowsSecrets(t *testing.T) {
 }
 
 func TestServer_DefaultsToLocalhost(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	s, err := New(Options{})
 	if err != nil {
 		t.Fatal(err)
@@ -136,7 +138,7 @@ func TestServer_DefaultsToLocalhost(t *testing.T) {
 // [] (not null) so the page script can read .length; null blanked the page.
 func TestAPI_Overview_EmptyRuleListsAreArrays(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".aigate"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -172,3 +174,7 @@ func TestDashboard_PageShowsSectionsAndHomeRelativePaths(t *testing.T) {
 		t.Errorf("page shows the absolute home path %s", home)
 	}
 }
+
+func setHome(t *testing.T, dir string) { testhome.Set(t, dir) }
+
+func TestMain(m *testing.M) { os.Exit(testhome.Main(m, nil)) }

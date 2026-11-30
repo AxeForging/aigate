@@ -62,11 +62,13 @@ func (a *DoctorAction) collect(online bool) []services.Check {
 		checks = append(checks, linuxChecks()...)
 	case "darwin":
 		checks = append(checks, darwinChecks()...)
+	case "windows":
+		checks = append(checks, a.windowsChecks(cfg)...)
 	default:
 		checks = append(checks, services.Check{ID: "os", Group: "Sandbox", Name: "operating system", Status: services.StatusFail,
-			Detail: runtime.GOOS + " is not supported; aigate sandboxes on Linux and macOS"})
+			Detail: runtime.GOOS + " is not supported; aigate sandboxes on Linux, macOS and Windows"})
 	}
-	if services.DoctorVerdict(checks) != services.VerdictBlocked {
+	if services.DoctorVerdict(checks) != services.VerdictBlocked && runtime.GOOS != "windows" {
 		checks = append(checks, a.socketCheck())
 		if runtime.GOOS == "linux" {
 			checks = append(checks, a.firewallCheck())
@@ -89,6 +91,9 @@ func (a *DoctorAction) setupChecks(cfg *domain.Config, err error) []services.Che
 			Detail: "not found at " + services.TildePath(path), Fix: "aigate init"}}
 	}
 	scope := "scope OFF ($HOME fully accessible)"
+	if runtime.GOOS == "windows" {
+		scope = "no allowed_paths (sessions reach only the working directory)"
+	}
 	if len(cfg.AllowedPaths) > 0 {
 		scope = fmt.Sprintf("%d allowed_paths (scope ON)", len(cfg.AllowedPaths))
 	}
@@ -103,6 +108,9 @@ func (a *DoctorAction) setupChecks(cfg *domain.Config, err error) []services.Che
 	if missing := a.configSvc.MissingDefaultPresets(cfg); len(missing) > 0 {
 		masks.Status, masks.Fix = services.StatusWarn, "aigate init --upgrade"
 		masks.Detail = "newer secret formats not masked yet: " + strings.Join(missing, ", ")
+	}
+	if runtime.GOOS == "windows" { // no OS accounts there; what setup does is its own check (stat-roots)
+		return []services.Check{conf, masks}
 	}
 	groupOK, _ := a.platform.GroupExists(cfg.Group)
 	userOK, _ := a.platform.UserExists(cfg.User)

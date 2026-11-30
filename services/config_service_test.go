@@ -29,6 +29,9 @@ func TestInitDefaultConfig(t *testing.T) {
 	if len(cfg.AllowNet) == 0 {
 		t.Error("AllowNet should have default entries")
 	}
+	if cfg.WindowsAllowNetwork {
+		t.Error("init must not give Windows sessions the network")
+	}
 	if cfg.ResourceLimits.MaxMemory != "4G" {
 		t.Errorf("MaxMemory = %q, want %q", cfg.ResourceLimits.MaxMemory, "4G")
 	}
@@ -36,7 +39,7 @@ func TestInitDefaultConfig(t *testing.T) {
 
 func TestSaveAndLoadGlobal(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	svc := NewConfigService()
 	cfg := svc.InitDefaultConfig()
@@ -141,7 +144,7 @@ func TestMergeNilProject(t *testing.T) {
 
 func TestConfigExists(t *testing.T) {
 	tmpDir := t.TempDir()
-	t.Setenv("HOME", tmpDir)
+	setHome(t, tmpDir)
 
 	svc := NewConfigService()
 	if svc.ConfigExists() {
