@@ -571,7 +571,6 @@ func childStdio(stdout, stderr io.Writer) (handles [3]windows.Handle, wait func(
 	self := windows.CurrentProcess()
 	dup := func(from windows.Handle) windows.Handle {
 		var h windows.Handle
-		// No stdin at all (a service, a detached parent) is fine: the child gets none.
 		_ = windows.DuplicateHandle(self, from, self, &h, 0, true, windows.DUPLICATE_SAME_ACCESS)
 		return h
 	}
@@ -595,7 +594,14 @@ func childStdio(stdout, stderr io.Writer) (handles [3]windows.Handle, wait func(
 		}()
 		return h, nil
 	}
-	handles[0] = dup(windows.Handle(os.Stdin.Fd()))
+	if handles[0] = dup(windows.Handle(os.Stdin.Fd())); handles[0] == 0 {
+		// No stdin here (a service, a detached parent): the child gets the null
+		// device, opened out here, where that is always allowed.
+		if null, err := os.Open(os.DevNull); err == nil {
+			handles[0] = dup(windows.Handle(null.Fd()))
+			_ = null.Close()
+		}
+	}
 	if handles[1], err = through(stdout); err != nil {
 		return handles, nil, err
 	}
