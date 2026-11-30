@@ -1,10 +1,14 @@
 name: PR
 
+# Every PR, every push to main, or by hand: gh workflow run pr.yml --ref <branch>
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
     branches:
       - main
+  push:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,6 +16,7 @@ permissions:
 
 jobs:
   pr-title:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: AxeForging/reusable-workflows/actions/pr-title-lint@291855e85ec985d1d318df82b8f9dce969b76933
@@ -20,6 +25,7 @@ jobs:
           pr-title: ${{ github.event.pull_request.title }}
 
   review:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -36,6 +42,7 @@ jobs:
           REVIEW_RULES: concise
 
   gauntlet:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +50,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: true
       - name: Build candidate and install external quality gates
         run: |
@@ -62,7 +69,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: true
       - run: go install golang.org/x/vuln/cmd/govulncheck@latest
       - run: govulncheck ./...
@@ -73,7 +80,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: true
       - uses: golangci/golangci-lint-action@v9
         with:
@@ -82,16 +89,23 @@ jobs:
           args: --timeout=5m
 
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.26.10'
+          go-version: '1.26.11'
           cache: true
       - name: Install sandbox tools
+        if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq bubblewrap slirp4netns acl
       - name: AppArmor userns check (Ubuntu 23.10+ restriction)
+        if: runner.os == 'Linux'
         run: |
           go build -o /tmp/aigate .
           /tmp/aigate doctor > /tmp/doctor.txt 2>&1 || true
@@ -112,4 +126,21 @@ jobs:
             # Restricted, but this image already allows bwrap: doctor must say so.
             grep -Eq "apparmor userns +bwrap can create its namespaces" /tmp/doctor.txt
           fi
-      - run: go test -race -count=1 ./...
+      - name: Tests (bubblewrap, race detector)
+        if: runner.os == 'Linux'
+        run: go test -race -count=1 ./...
+      - name: Tests (Seatbelt on macOS, AppContainer on Windows)
+        if: runner.os != 'Linux'
+        run: go test -count=1 ./...
+      - name: Doctor
+        if: runner.os != 'Linux'
+        shell: bash
+        run: go build -o "$RUNNER_TEMP/aigate.exe" . && "$RUNNER_TEMP/aigate.exe" doctor
+      # The runner is an administrator, so setup can open the drive roots and C:\Users to a stat.
+      - name: node runs inside a session
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/aigate.exe" init
+          "$RUNNER_TEMP/aigate.exe" setup
+          "$RUNNER_TEMP/aigate.exe" run -- node -e "console.log(require('fs').realpathSync('.'))"

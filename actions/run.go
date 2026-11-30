@@ -3,6 +3,7 @@ package actions
 import (
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -45,6 +46,7 @@ func (a *RunAction) Execute(c *cli.Context) error {
 		return err
 	}
 	merged, identity := &profile.Config, profile.Identity
+	profile.ReadPaths = c.StringSlice("allow-read")
 	if profile.Ports, err = parsePorts(c.StringSlice("port")); err != nil {
 		return err
 	}
@@ -171,7 +173,7 @@ func printSandboxBanner(cfg *domain.Config, workDir string) {
 	if len(cfg.DenyExec) > 0 {
 		fmt.Fprintf(os.Stderr, "[aigate] deny_exec: %s\n", strings.Join(cfg.DenyExec, ", "))
 	}
-	if len(cfg.AllowNet) > 0 {
+	if len(cfg.AllowNet) > 0 && runtime.GOOS != "windows" { // there the sandbox says what the network is
 		fmt.Fprintf(os.Stderr, "[aigate] allow_net: %s (all other outbound connections will be blocked)\n", strings.Join(cfg.AllowNet, ", "))
 	}
 	if len(cfg.AllowedPaths) > 0 {

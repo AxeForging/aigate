@@ -1,4 +1,4 @@
-//go:build !linux && !darwin
+//go:build !linux && !darwin && !windows
 
 package services
 
@@ -10,8 +10,6 @@ import (
 )
 
 func newPlatform(exec Executor) Platform {
-	// Fallback: WSL reports as linux, so this covers only native Windows
-	// which uses Linux-like commands via WSL under the hood.
 	return &unsupportedPlatform{}
 }
 

@@ -74,9 +74,18 @@ func (a *StatusAction) Execute(c *cli.Context) error {
 		fmt.Printf("  - %s\n", r)
 	}
 
+	if runtime.GOOS == "windows" {
+		fmt.Printf("  Windows can't filter by host, so this list is not applied there: sessions get no network,\n")
+		fmt.Printf("  or all of it with windows_allow_network (now: %v)\n", cfg.WindowsAllowNetwork)
+	}
+
 	fmt.Println("\nScope (allowed_paths):")
 	if len(cfg.AllowedPaths) == 0 {
-		fmt.Println("  (off - $HOME fully accessible in the sandbox)")
+		if runtime.GOOS == "windows" {
+			fmt.Println("  (none - only the working directory is accessible in the sandbox)")
+		} else {
+			fmt.Println("  (off - $HOME fully accessible in the sandbox)")
+		}
 	} else {
 		fmt.Println("  Only the working directory and these paths are accessible;")
 		fmt.Println("  the rest of $HOME is hidden inside the sandbox:")

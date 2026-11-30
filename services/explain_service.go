@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/AxeForging/aigate/domain"
@@ -82,18 +83,25 @@ func ExplainPath(profile domain.SandboxProfile, global *domain.Config, raw strin
 	if p == wd || underAny(p, []string{wd}) {
 		return e.set(AccessReadWrite, LayerSandbox, "working dir", "inside the working directory", "")
 	}
-	if !underAny(p, []string{home}) {
-		if p == "/tmp" || underAny(p, []string{"/tmp"}) {
-			return e.set(AccessReadWrite, LayerSandbox, "private /tmp", "the sandbox gets its own empty /tmp; the host's /tmp isn't visible", "")
+	if runtime.GOOS == "windows" {
+		// An AppContainer reaches only what it is granted, scope on or off.
+		if systemReadable(p) {
+			return e.set(AccessReadOnly, LayerSandbox, "system", "Windows' own folders: readable, never writable", "")
 		}
-		return e.set(AccessReadOnly, LayerSandbox, "system", "outside $HOME: readable, never writable", "")
-	}
-	if len(profile.Config.AllowedPaths) == 0 {
-		return e.set(AccessReadWrite, LayerSandbox, "scope off",
-			"filesystem scope is off, so all of $HOME is reachable", DefaultScopeFix())
-	}
-	if wd == home {
-		return e.set(AccessReadWrite, LayerSandbox, "scope unenforced", "running from $HOME itself makes all of $HOME the working dir", "cd into a project folder first")
+	} else {
+		if !underAny(p, []string{home}) {
+			if p == "/tmp" || underAny(p, []string{"/tmp"}) {
+				return e.set(AccessReadWrite, LayerSandbox, "private /tmp", "the sandbox gets its own empty /tmp; the host's /tmp isn't visible", "")
+			}
+			return e.set(AccessReadOnly, LayerSandbox, "system", "outside $HOME: readable, never writable", "")
+		}
+		if len(profile.Config.AllowedPaths) == 0 {
+			return e.set(AccessReadWrite, LayerSandbox, "scope off",
+				"filesystem scope is off, so all of $HOME is reachable", DefaultScopeFix())
+		}
+		if wd == home {
+			return e.set(AccessReadWrite, LayerSandbox, "scope unenforced", "running from $HOME itself makes all of $HOME the working dir", "cd into a project folder first")
+		}
 	}
 	for _, s := range resolveScopedPaths(profile) {
 		if s = CanonicalPath(s); p == s || underAny(p, []string{s}) {
@@ -209,6 +217,17 @@ func shellArg(s string) string {
 		return singleQuote(s)
 	}
 	return s
+}
+
+// systemReadable: Windows' own folders, which every AppContainer may read and
+// run from (their ACLs name ALL APPLICATION PACKAGES).
+func systemReadable(p string) bool {
+	for _, name := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"} {
+		if root := os.Getenv(name); root != "" && underAny(strings.ToLower(p), []string{strings.ToLower(filepath.Clean(root))}) {
+			return true
+		}
+	}
+	return false
 }
 
 // userRuntimeDirsAll lists runtime dirs hidden on this OS (none on macOS).

@@ -89,7 +89,7 @@ func TestIdentityChecks(t *testing.T) {
 }
 
 func TestJudgeChecks(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	setHome(t, t.TempDir())
 	noHook := func(string) bool { return false }
 	hook := func(string) bool { return true }
 	on := &domain.Config{Judge: domain.JudgeConfig{Enabled: true}}
@@ -131,7 +131,7 @@ func TestJudgeChecks(t *testing.T) {
 
 func TestRedactForReport(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	secret := "gh" + "p_" + strings.Repeat("R", 36)
 	in := "config " + home + "/.aigate/config.yaml; other /home/alice/x and /Users/bob/y; token " + secret
 	out := RedactForReport(in)
@@ -147,8 +147,8 @@ func TestRedactForReport(t *testing.T) {
 
 func TestHasJudgeHookAndClaudeSettingsFor(t *testing.T) {
 	home, cfg := identityHome(t)
-	settings, who, err := ClaudeSettingsFor(cfg, "", home+"/work/api")
-	if err != nil || settings != home+"/.claude-work/settings.json" || who != "identity work" {
+	settings, who, err := ClaudeSettingsFor(cfg, "", filepath.Join(home, "work", "api"))
+	if err != nil || settings != filepath.Join(home, ".claude-work", "settings.json") || who != "identity work" {
 		t.Fatalf("got %q %q %v", settings, who, err)
 	}
 	if HasJudgeHook(settings) {

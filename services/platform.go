@@ -93,7 +93,7 @@ func resolveScopedPaths(profile domain.SandboxProfile) []string {
 // underAny reports whether path equals or is contained in any of the roots.
 func underAny(path string, roots []string) bool {
 	for _, root := range roots {
-		if path == root || strings.HasPrefix(path, root+"/") {
+		if path == root || strings.HasPrefix(path, root+string(filepath.Separator)) {
 			return true
 		}
 	}

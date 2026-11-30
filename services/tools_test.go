@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 )
 
@@ -18,6 +19,9 @@ func fakeTool(t *testing.T, dir, name string) string {
 // TestFindTool: PATH first, then the sbin dirs Debian keeps off a user's
 // PATH; earlier names win; non-executables don't count.
 func TestFindTool(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("sbin dirs and executable bits are unix's; Windows needs none of these tools")
+	}
 	pathDir, sbin := t.TempDir(), t.TempDir()
 	t.Setenv("PATH", pathDir)
 	old := sbinDirs

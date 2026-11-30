@@ -157,14 +157,14 @@ func TildePath(p string) string {
 	if err != nil || p == "" {
 		return p
 	}
-	if rp, rh := CanonicalPath(p), CanonicalPath(home); rp == rh || strings.HasPrefix(rp, rh+"/") {
+	if rp, rh := CanonicalPath(p), CanonicalPath(home); rp == rh || strings.HasPrefix(rp, rh+string(filepath.Separator)) {
 		p, home = rp, rh
 	}
 	if p == home {
 		return "~"
 	}
-	if rest, ok := strings.CutPrefix(p, home+"/"); ok {
-		return "~/" + rest
+	if rest, ok := strings.CutPrefix(p, home+string(filepath.Separator)); ok {
+		return "~/" + filepath.ToSlash(rest)
 	}
 	return p
 }

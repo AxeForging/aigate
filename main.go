@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/AxeForging/aigate/actions"
 	"github.com/AxeForging/aigate/helpers"
@@ -19,6 +20,14 @@ var (
 	BuildTime = "unknown"
 	GitCommit = "unknown"
 )
+
+func runFlags() []cli.Flag {
+	flags := []cli.Flag{verboseFlag, configFlag, allowPathFlag, identityFlag, judgeModeFlag, portFlag}
+	if runtime.GOOS == "windows" {
+		flags = append(flags, allowReadFlag)
+	}
+	return flags
+}
 
 func main() {
 	// Last step inside a Linux sandbox: drop capabilities, exec the command.
@@ -231,7 +240,7 @@ func main() {
 			Aliases:     []string{"r"},
 			Usage:       "Run a command inside the AI sandbox (use -- before command)",
 			Description: "Examples:\n   aigate run -- claude\n   aigate run -- bash -c \"npm test\"\n   aigate run --allow-path ~/notes -- claude   # extra scope path, this session only\n   aigate run --identity work -- claude        # only work's logins are visible\n   aigate run --port 3000 -- claude            # open the agent's dev server at localhost:3000",
-			Flags:       []cli.Flag{verboseFlag, configFlag, allowPathFlag, identityFlag, judgeModeFlag, portFlag},
+			Flags:       runFlags(),
 			Action:      runAction.Execute,
 		},
 		{

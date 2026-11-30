@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/AxeForging/aigate/domain"
@@ -14,7 +15,8 @@ import (
 // run, e.g. ~/.local/bin/claude linking into ~/.local/share/claude. Without
 // this the sandbox fails with bwrap's "execvp: No such file or directory".
 func scopeHidesCommand(profile domain.SandboxProfile, cmd string) (Block, bool) {
-	if len(profile.Config.AllowedPaths) == 0 {
+	// On Windows the session is granted its program's folder (programPaths).
+	if len(profile.Config.AllowedPaths) == 0 || runtime.GOOS == "windows" {
 		return Block{}, false
 	}
 	path, err := exec.LookPath(cmd)

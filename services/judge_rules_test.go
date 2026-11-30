@@ -116,7 +116,7 @@ func TestBuildJudgePayload_MasksAndCaps(t *testing.T) {
 func TestBuildJudgePayload_MasksEvenWithoutUserPresets(t *testing.T) {
 	// The user's mask_stdout config must not weaken what leaves the machine.
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	if err := os.MkdirAll(filepath.Join(home, ".aigate"), 0o700); err != nil {
 		t.Fatal(err)
 	}

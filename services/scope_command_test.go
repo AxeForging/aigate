@@ -3,6 +3,7 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -10,9 +11,12 @@ import (
 )
 
 func TestScopeHidesCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a Windows session is granted its program's folder, so scope never hides it")
+	}
 	home := t.TempDir()
 	work := t.TempDir()
-	t.Setenv("HOME", home)
+	setHome(t, home)
 	userBin := filepath.Join(home, ".local", "bin")
 	sysBin := t.TempDir() // outside $HOME: always visible (read-only)
 	for _, p := range []string{filepath.Join(userBin, "claude"), filepath.Join(userBin, "tool"), filepath.Join(sysBin, "systool")} {

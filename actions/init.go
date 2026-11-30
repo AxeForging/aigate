@@ -2,6 +2,7 @@ package actions
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 
 	"github.com/AxeForging/aigate/helpers"
@@ -38,7 +39,11 @@ func (a *InitAction) Execute(c *cli.Context) error {
 	fmt.Printf("aigate initialized\n")
 	fmt.Printf("  Config: %s\n", configPath)
 	fmt.Printf("\nNext steps:\n")
-	fmt.Printf("  sudo aigate setup              # Create OS group/user (one-time)\n")
+	if runtime.GOOS == "windows" {
+		fmt.Printf("  aigate setup                   # Once, from an administrator terminal: lets git and node run in sessions\n")
+	} else {
+		fmt.Printf("  sudo aigate setup              # Create OS group/user (one-time)\n")
+	}
 	fmt.Printf("  aigate deny read .env secrets/  # Add file restrictions\n")
 	fmt.Printf("  aigate run -- claude            # Run AI tool in sandbox\n")
 	return nil
