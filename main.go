@@ -71,8 +71,8 @@ func main() {
 		},
 		{
 			Name:   "setup",
-			Usage:  "Create OS group and user for sandbox (requires sudo)",
-			Flags:  []cli.Flag{groupFlag, userFlag, verboseFlag},
+			Usage:  "Create OS group and user for sandbox (requires sudo; on Windows an administrator terminal, and it gives sessions the network)",
+			Flags:  []cli.Flag{groupFlag, userFlag, verboseFlag, cli.BoolFlag{Name: "no-network", Usage: "Windows: keep sessions offline (windows_allow_network off)"}},
 			Action: setupAction.Execute,
 		},
 		{

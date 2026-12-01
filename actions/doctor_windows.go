@@ -29,7 +29,7 @@ func (a *DoctorAction) windowsChecks(cfg *domain.Config) []services.Check {
 	// Either way less than allow_net promises: Windows can't filter by host.
 	net := services.Check{ID: "network", Group: "Sandbox", Name: "network", Status: services.StatusWarn,
 		Detail: "sessions have no network, so agents can't reach their API: Windows can't filter by host, and allow_net is not applied there",
-		Fix:    "add `windows_allow_network: true` to ~/.aigate/config.yaml   # gives sessions the whole network"}
+		Fix:    "aigate setup   # from an administrator terminal: sets windows_allow_network: true in ~/.aigate/config.yaml, the whole network"}
 	if cfg.WindowsAllowNetwork {
 		net.Detail, net.Fix = "sessions have the whole network (windows_allow_network): Windows can't filter by host, so allow_net is not applied", ""
 	}

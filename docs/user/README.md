@@ -649,13 +649,15 @@ reaches nothing you own unless an access list names it, so the rules read the ot
 | `--allow-path \\.\pipe\NAME` | A named pipe the session may connect to. It can't serve the pipe, so a client inside must open it without `GENERIC_WRITE` (ask for read, write and attributes; not `FILE_CREATE_PIPE_INSTANCE`). |
 | `deny_read` | Enforced, also for a file that appears while the session runs (within a second). |
 | `deny_exec` | Enforced for your own programs. Windows' own (`curl.exe`, `ssh.exe` in System32) can't be blocked without administrator rights; `aigate doctor` lists them. `aigate run -- curl` itself is still refused. |
-| Network | **None by default.** Windows can't filter by host, so `allow_net` is not applied. `windows_allow_network: true` in `~/.aigate/config.yaml` (never in a project's `.aigate.yaml`) gives sessions the whole network. |
+| Network | **None by default.** Windows can't filter by host, so `allow_net` is not applied. `windows_allow_network: true` in `~/.aigate/config.yaml` (never in a project's `.aigate.yaml`) gives sessions the whole network; `aigate setup` sets it (`--no-network` keeps sessions offline). |
 | `--port`, resource limits, judge inside a session | Not available. |
 
 **One-time setup.** git, node and `.cmd` programs stat every folder above the one they work in, and
 Windows doesn't let an AppContainer stat `C:\` or `C:\Users`. `aigate setup`, once, from an
 administrator terminal, adds a stat-only entry (no listing, no reading) for app containers on those
-folders; `aigate doctor` says when it is missing.
+folders; `aigate doctor` says when it is missing. It also sets `windows_allow_network: true` in
+`~/.aigate/config.yaml` (creating the config if there is none) so agents reach their API; run
+`aigate setup --no-network` to keep sessions offline. Running it again changes nothing.
 
 **What stays on disk.** The first session in a folder writes one access-list entry on it and on each
 allowed path (Windows then works through every file under it, which takes a while on a large
