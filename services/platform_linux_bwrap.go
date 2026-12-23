@@ -491,12 +491,23 @@ func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Bui
 		return out, "", func() {}, err
 	}
 	defer readyR.Close() //nolint:errcheck
-	args = append([]string{"--ready-fd", "3", "--userns-path", "/proc/self/fd/4"}, args...)
+	// slirp4netns exits once aliveW closes, which the kernel does however
+	// aigate ends: cleanup doesn't run when a signal kills it.
+	aliveR, aliveW, err := os.Pipe()
+	if err != nil {
+		readyW.Close() //nolint:errcheck
+		removeAPI()
+		return out, "", func() {}, err
+	}
+	args = append([]string{"--ready-fd", "3", "--userns-path", "/proc/self/fd/4", "--exit-fd", "5"}, args...)
 	cmd := exec.Command("slirp4netns", args...)
 	cmd.Stdout, cmd.Stderr = out, out // protocol chatter; kept to explain a failure
-	cmd.ExtraFiles = []*os.File{readyW, userns}
-	if err := cmd.Start(); err != nil {
+	cmd.ExtraFiles = []*os.File{readyW, userns, aliveR}
+	err = cmd.Start()
+	aliveR.Close() //nolint:errcheck
+	if err != nil {
 		readyW.Close() //nolint:errcheck
+		aliveW.Close() //nolint:errcheck
 		removeAPI()
 		return out, "", func() {}, fmt.Errorf("start slirp4netns: %w", err)
 	}
@@ -504,6 +515,7 @@ func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Bui
 	cleanup = func() {
 		cmd.Process.Kill() //nolint:errcheck
 		cmd.Wait()         //nolint:errcheck
+		aliveW.Close()     //nolint:errcheck
 		removeAPI()
 	}
 	ready := make(chan error, 1)
