@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -384,6 +385,9 @@ func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
 	if out, err := initCmd.CombinedOutput(); err != nil {
 		t.Fatalf("init: %v\n%s", err, out)
 	}
+	if runtime.GOOS == "darwin" { // Seatbelt refuses host names in allow_net, so no session starts with the default list
+		clearAllowNet(t, filepath.Join(home, ".aigate", "config.yaml"))
+	}
 
 	jwt := "ey" + "J" + strings.Repeat("hbGciOi1", 4) + ".ey" + "J" + strings.Repeat("zdWIiOi2", 700) + "." + strings.Repeat("s1Gn", 8) // over 4096 bytes
 	val, pw := "q7Zp"+"4Lw9Tx2K"+"m8Vb3Nd6", "hunt"+"er2pw"
@@ -405,7 +409,7 @@ func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
 	}
 
 	for _, block := range []string{"7", "1000", "8192"} { // dd writes in blocks of this size
-		cmd := exec.Command(bin, "run", "--", "/bin/dd", "if=in.txt", "bs="+block, "status=none")
+		cmd := exec.Command(bin, "run", "--", "/bin/dd", "if=in.txt", "bs="+block)
 		cmd.Dir, cmd.Env = work, env
 		out, err := cmd.Output()
 		if err != nil {
@@ -441,6 +445,22 @@ func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
 	}
 	if err := cmd.Wait(); err != nil { // killing it early would leave its slirp4netns running
 		t.Errorf("run: %v", err)
+	}
+}
+
+// clearAllowNet empties the allow_net list of a config and leaves the rest.
+func clearAllowNet(t *testing.T, path string) {
+	t.Helper()
+	cfg, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := regexp.MustCompile(`(?m)^allow_net:\n(?: *- .*\n)+`)
+	if n := len(list.FindAll(cfg, -1)); n != 1 {
+		t.Fatalf("want one allow_net list in the config, found %d:\n%s", n, cfg)
+	}
+	if err := os.WriteFile(path, list.ReplaceAll(cfg, []byte("allow_net: []\n")), 0o644); err != nil {
+		t.Fatal(err)
 	}
 }
 
