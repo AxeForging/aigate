@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
 
 	"github.com/AxeForging/aigate/domain"
 )
@@ -135,7 +136,11 @@ func ExplainCommand(profile domain.SandboxProfile, global *domain.Config, args [
 				continue
 			}
 			if host := u.Hostname(); !containsPath(allow, host) {
-				return e.set(AccessBlocked, LayerSandbox, "allow_net", host+" is not in allow_net (all other outbound traffic is dropped)", "aigate allow net "+host)
+				fix := "aigate allow net " + shellArg(host)
+				if len(global.AllowNet) == 0 { // only the project has a list
+					fix = "add " + shellArg(host) + " to allow_net in this folder's " + projectConfigFile
+				}
+				return e.set(AccessBlocked, LayerSandbox, "allow_net", host+" is not in allow_net (all other outbound traffic is dropped)", fix)
 			}
 		}
 	}
@@ -213,7 +218,10 @@ func nearestDir(p string) string {
 }
 
 func shellArg(s string) string {
-	if strings.ContainsAny(s, " *?'\"$\\") {
+	plain := func(r rune) bool {
+		return r > 0x7f && unicode.IsPrint(r) || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("~/._-+:,@%=", r)
+	}
+	if s == "" || strings.ContainsFunc(s, func(r rune) bool { return !plain(r) }) {
 		return singleQuote(s)
 	}
 	return s

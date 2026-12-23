@@ -153,7 +153,7 @@ func TestBuildBwrapArgs_ScopeDenyReadWinsOverAllowedPath(t *testing.T) {
 	allowIdx := argIndex(args, "--bind", tmpHome+"/.cache", tmpHome+"/.cache")
 	denyIdx := -1
 	for i := 0; i+2 < len(args); i++ {
-		if args[i] == "--bind" && args[i+2] == secret {
+		if args[i] == "--ro-bind" && args[i+2] == secret {
 			denyIdx = i
 			break
 		}
@@ -180,7 +180,7 @@ func TestPolicyFileContent_AllowedPaths(t *testing.T) {
 
 func TestBuildScopeOverrides_EmptyWhenScopeOff(t *testing.T) {
 	profile := domain.SandboxProfile{Config: domain.Config{}, WorkDir: "/tmp/project"}
-	if got := buildScopeOverrides(profile); got != "" {
+	if got := filled(profile, buildScopeOverrides); got != "" {
 		t.Errorf("no allowed_paths should produce no scope script, got: %q", got)
 	}
 }
@@ -191,14 +191,14 @@ func TestBuildScopeOverrides_HidesHomeAndRebinds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	script := buildScopeOverrides(profile)
+	script := filled(profile, buildScopeOverrides)
 
 	for _, want := range []string{
 		"mktemp -d /tmp/.aigate-scope-",
 		"mount --rbind \"" + tmpHome + "\"",
 		"mount -t tmpfs tmpfs \"" + tmpHome + "\"",
-		"$_scope_stage/project\" \"" + tmpHome + "/project\"",
-		"$_scope_stage/.cache\" \"" + tmpHome + "/.cache\"",
+		"\"$_scope_stage\"/\"project\" \"" + tmpHome + "/project\"",
+		"\"$_scope_stage\"/\".cache\" \"" + tmpHome + "/.cache\"",
 		"umount -l \"$_scope_stage\"",
 		"exit 125", // fail-closed when the hide cannot be established
 	} {
@@ -215,7 +215,7 @@ func TestBuildScopeOverrides_UnenforceableFromHome(t *testing.T) {
 		Config:  domain.Config{AllowedPaths: []string{"~/.cache"}},
 		WorkDir: tmpHome,
 	}
-	if got := buildScopeOverrides(profile); got != "" {
+	if got := filled(profile, buildScopeOverrides); got != "" {
 		t.Errorf("workdir == home cannot be scoped; expected empty script, got: %q", got)
 	}
 }
@@ -225,7 +225,7 @@ func TestBuildScopeOverrides_OutsideHomePathIgnored(t *testing.T) {
 	if err := os.MkdirAll("/tmp/aigate-test-opt", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	script := buildScopeOverrides(profile)
+	script := filled(profile, buildScopeOverrides)
 	// The breadcrumb README may mention the path; only an actual bind-mount
 	// of it would be wrong (outside-home paths need no rebind in fallback mode).
 	if strings.Contains(script, "mount --bind \"$_scope_stage//opt") || strings.Contains(script, "mkdir -p \"/opt") {
@@ -237,7 +237,7 @@ func TestBuildNetFilterScript_IncludesScopeOverrides(t *testing.T) {
 	profile, tmpHome := scopeProfile(t, []string{"~/.cache"})
 	profile.Config.AllowNet = []string{"api.anthropic.com"}
 
-	script := buildNetFilterScript(profile.Config.AllowNet, false, profile, testStage, "echo", []string{"hi"})
+	script := netFilterScript(profile.Config.AllowNet, false, profile, testStage, "echo", []string{"hi"})
 	if !strings.Contains(script, "mount -t tmpfs tmpfs \""+tmpHome+"\"") {
 		t.Errorf("net-filter script should include the scope hide for home, got:\n%s", script)
 	}

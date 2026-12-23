@@ -3,6 +3,7 @@
 package services
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -138,13 +139,58 @@ func TestSeatbeltProfile_BlocksAgentSocketAndRealExecPath(t *testing.T) {
 	t.Setenv("SSH_AUTH_SOCK", sock)
 	real, _ := filepath.EvalSymlinks(dir)
 
-	sb := generateSeatbeltProfile(domain.SandboxProfile{WorkDir: dir, Config: domain.Config{DenyExec: []string{"blocked-tool"}}})
+	sb := generateSeatbeltProfile(domain.SandboxProfile{WorkDir: dir, Config: domain.Config{DenyExec: []string{"blocked-tool zzz", "blocked-tool ", "blocked-tool x"}}})
 	for _, want := range []string{
 		`(deny process-exec (literal "` + filepath.Join(real, "blocked-tool") + `"))`,
 		`(deny network-outbound (remote unix-socket (path-literal "`,
 	} {
 		if !strings.Contains(sb, want) {
 			t.Errorf("missing %s in:\n%s", want, sb)
+		}
+	}
+}
+
+// TestSeatbeltProfile_HasNoHostRules: macOS can't limit the network to a list
+// of hosts yet, so the profile has no rules for one.
+func TestSeatbeltProfile_HasNoHostRules(t *testing.T) {
+	t.Setenv("SSH_AUTH_SOCK", filepath.Join(t.TempDir(), "agent.sock"))
+	def := *NewConfigService().InitDefaultConfig()
+	for name, cfg := range map[string]domain.Config{"empty": {}, "default": def, "hosts": {AllowNet: []string{"api.example.com", "localhost:3000", "*:443"}}} {
+		sb := generateSeatbeltProfile(domain.SandboxProfile{WorkDir: t.TempDir(), Config: cfg})
+		if strings.Contains(sb, "(allow network") {
+			t.Errorf("%s: network rule in:\n%s", name, sb)
+		}
+	}
+}
+
+func TestDarwinRunSandboxed_RefusesHostList(t *testing.T) {
+	for _, hosts := range [][]string{{"api.example.com"}, {"localhost:3000"}, {"*:443"}, {""}} {
+		p := &DarwinPlatform{} // no executor: starting anything would panic
+		err := p.RunSandboxed(domain.SandboxProfile{WorkDir: t.TempDir(), Config: domain.Config{AllowNet: hosts}}, "true", nil, io.Discard, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "can't start") {
+			t.Errorf("allow_net %q: got %v, want a refusal", hosts, err)
+		}
+	}
+}
+
+func TestGenerateSeatbeltProfile_ConfigDirIsClosed(t *testing.T) {
+	home := t.TempDir()
+	setHome(t, home)
+	if err := os.MkdirAll(home+"/.aigate/projects", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]domain.Config{
+		"scope off":         {},
+		"scope on":          {AllowedPaths: []string{"~/.cache"}},
+		"folder is allowed": {AllowedPaths: []string{"~/.aigate"}},
+	} {
+		sb := generateSeatbeltProfile(domain.SandboxProfile{Config: cfg, WorkDir: home})
+		deny := `(deny file-read* file-write* (subpath "` + realPath(home) + `/.aigate"))`
+		at := strings.LastIndex(sb, deny)
+		if at < 0 {
+			t.Errorf("%s: missing %s in:\n%s", name, deny, sb)
+		} else if strings.Contains(sb[at:], "(allow file") {
+			t.Errorf("%s: a later rule opens files again:\n%s", name, sb[at:])
 		}
 	}
 }

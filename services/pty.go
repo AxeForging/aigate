@@ -3,88 +3,247 @@
 package services
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/creack/pty"
+	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
 
-// runWithPTY starts name with args under a pseudo-terminal so that child
-// processes see a TTY on their stdout/stderr. Output from the PTY master is
-// written through out, enabling masking while preserving interactive behavior.
-//
-// Falls back to a plain pipe if PTY creation fails or if stdin is not a
-// terminal (e.g. CI pipelines), so masking still works in non-interactive mode.
-func runWithPTY(out io.Writer, name string, args ...string) error {
-	// If stdin is not a terminal there is no interactive session to preserve;
-	// skip the PTY and use a regular pipe (masks secrets in piped output too).
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		cmd := exec.Command(name, args...)
-		cmd.Stdin = os.Stdin
-		cmd.Stdout = out
-		cmd.Stderr = out
-		return cmd.Run()
+// session is a program running in a terminal session of its own. It never
+// holds the user's terminal: aigate stands in between, so everything the
+// program shows there is masked.
+type session struct {
+	cmd    *exec.Cmd
+	ptm    *os.File  // our end of the program's terminal; nil when it has none
+	screen io.Writer // where that terminal's output goes
+	sigCh  chan os.Signal
+}
+
+func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+
+// startSession starts cmd. When the user's stdin is a terminal, the program
+// gets a new one, and so do stdout and stderr where the user's are terminals;
+// tools such as claude need that. Everything redirected is a pipe of its own,
+// as it would be without aigate. Call wait or, on failure, abort.
+func startSession(cmd *exec.Cmd, stdout, stderr io.Writer) (*session, error) {
+	closeTerminalsOnExec()
+	s := &session{cmd: cmd}
+	if !isTerminal(os.Stdin) {
+		out := notTerminal(stdout)
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, out, out
+		if stderr != stdout {
+			cmd.Stderr = notTerminal(stderr)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		s.catchSignals()
+		if err := cmd.Start(); err != nil {
+			s.stopSignals()
+			return nil, err
+		}
+		go s.passSignals(s.sigCh)
+		return s, nil
 	}
 
-	cmd := exec.Command(name, args...)
-	// pty.Start forks the child and returns the PTY master fd (ptm) to the
-	// parent. The master fd is opened via os.OpenFile("/dev/ptmx", ...) which
-	// Go's stdlib always opens with O_CLOEXEC (see os/file_unix.go). This
-	// guarantees the master fd is closed in the child across every exec()
-	// boundary, so sandboxed processes can never access or impersonate the
-	// parent's terminal.
-	ptm, err := pty.Start(cmd)
+	cmd.Stdout, cmd.Stderr = stdout, stderr
+	if isTerminal(os.Stdout) {
+		cmd.Stdout, s.screen = nil, stdout
+	}
+	switch {
+	case stderr == stdout: // one writer for both: one way to it
+		cmd.Stderr = cmd.Stdout
+	case isTerminal(os.Stderr):
+		cmd.Stderr = nil
+		if s.screen == nil {
+			s.screen = stderr
+		}
+	}
+	if s.screen == nil { // a password prompt still shows up
+		s.screen = onUserTerminal(stdout)
+	}
+	size, _ := pty.GetsizeFull(os.Stdin)
+	ptm, err := pty.StartWithAttrs(cmd, size, &syscall.SysProcAttr{Setsid: true, Setctty: true})
 	if err != nil {
-		// PTY unavailable — fall back so masking still applies.
-		cmd = exec.Command(name, args...)
-		cmd.Stdin = os.Stdin
-		cmd.Stdout = out
-		cmd.Stderr = out
-		return cmd.Run()
+		return nil, fmt.Errorf("open a terminal for the session: %w", err)
 	}
-	defer func() { _ = ptm.Close() }()
-
-	// Inherit terminal size from the parent terminal.
-	if ws, err := pty.GetsizeFull(os.Stdin); err == nil {
-		_ = pty.Setsize(ptm, ws)
+	s.ptm = ptm
+	if !isTerminal(os.Stdout) { // the user's terminal ends the lines, see rawInput
+		if t, err := unix.IoctlGetTermios(int(ptm.Fd()), getTermios); err == nil {
+			t.Oflag &^= unix.ONLCR
+			_ = unix.IoctlSetTermios(int(ptm.Fd()), setTermios, t)
+		}
 	}
+	return s, nil
+}
 
-	// Propagate terminal resize events to the PTY.
-	sigCh := make(chan os.Signal, 1)
-	signal.Notify(sigCh, syscall.SIGWINCH)
+// closeTerminalsOnExec keeps terminals the shell left open on other
+// descriptors from the program. Files and pipes, as in <(...), are passed on.
+func closeTerminalsOnExec() {
+	entries, _ := os.ReadDir("/dev/fd")
+	for _, e := range entries {
+		if fd, err := strconv.Atoi(e.Name()); err == nil && fd > 2 && term.IsTerminal(fd) {
+			syscall.CloseOnExec(fd)
+		}
+	}
+}
+
+// notTerminal makes a program get a pipe where w is a terminal.
+func notTerminal(w io.Writer) io.Writer {
+	if f, ok := w.(*os.File); ok && isTerminal(f) {
+		return struct{ io.Writer }{f}
+	}
+	return w
+}
+
+// onUserTerminal is a writer to the user's terminal that masks like w.
+func onUserTerminal(w io.Writer) io.Writer {
+	switch w := w.(type) {
+	case *auditWriter:
+		return onUserTerminal(w.dst)
+	case *MaskingWriter:
+		return &MaskingWriter{out: onUserTerminal(w.out), rules: w.rules, idle: w.idle}
+	case *os.File:
+		if tty, err := os.OpenFile("/dev/tty", os.O_WRONLY, 0); err == nil {
+			return tty
+		}
+	}
+	return io.Discard
+}
+
+// catchSignals collects what the terminal and the system send to aigate. A
+// signal that was ignored when aigate started (nohup) stays ignored.
+func (s *session) catchSignals() {
+	s.sigCh = make(chan os.Signal, 4)
+	for _, sig := range []os.Signal{
+		syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGTSTP, syscall.SIGCONT,
+	} {
+		if !signal.Ignored(sig) {
+			signal.Notify(s.sigCh, sig)
+		}
+	}
+}
+
+func (s *session) stopSignals() {
+	if s.sigCh != nil {
+		signal.Stop(s.sigCh)
+		close(s.sigCh)
+		s.sigCh = nil
+	}
+}
+
+// passSignals passes signals on to the program's session, which the user's
+// terminal doesn't reach. When it is still there at the second one that
+// should end it, it is killed.
+func (s *session) passSignals(signals <-chan os.Signal) {
+	group, asked := -s.cmd.Process.Pid, false
+	for sig := range signals {
+		switch sig {
+		case syscall.SIGTSTP: // Ctrl+Z: both stop; fg sends SIGCONT
+			_ = syscall.Kill(group, syscall.SIGSTOP)
+			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
+		case syscall.SIGCONT:
+			_ = syscall.Kill(group, syscall.SIGCONT)
+		default:
+			if asked {
+				sig = syscall.SIGKILL
+			}
+			_ = syscall.Kill(group, sig.(syscall.Signal))
+			asked = true
+		}
+	}
+}
+
+// abort ends the session without waiting for the program.
+func (s *session) abort() {
+	_ = s.cmd.Process.Kill()
+	_ = s.cmd.Wait()
+	s.stopSignals()
+	if s.ptm != nil {
+		_ = s.ptm.Close()
+	}
+}
+
+// wait connects the user's terminal with the program's until it ends.
+func (s *session) wait() error {
+	if s.ptm == nil {
+		defer s.stopSignals()
+		return s.cmd.Wait()
+	}
+	defer func() { _ = s.ptm.Close() }()
+
+	// Taken once: Fd() makes stdin blocking again, and then the copy below
+	// can't be stopped.
+	stdin := int(os.Stdin.Fd())
+	resized := make(chan os.Signal, 1)
+	signal.Notify(resized, syscall.SIGWINCH)
+	stopResize, resizeDone := make(chan struct{}), make(chan struct{})
+	defer func() {
+		signal.Stop(resized)
+		close(stopResize)
+		<-resizeDone
+	}()
 	go func() {
-		for range sigCh {
-			if ws, err := pty.GetsizeFull(os.Stdin); err == nil {
-				_ = pty.Setsize(ptm, ws)
+		defer close(resizeDone)
+		for {
+			if ws, err := unix.IoctlGetWinsize(stdin, unix.TIOCGWINSZ); err == nil {
+				_ = pty.Setsize(s.ptm, &pty.Winsize{Rows: ws.Row, Cols: ws.Col, X: ws.Xpixel, Y: ws.Ypixel})
+			}
+			select {
+			case <-resized:
+			case <-stopResize:
+				return
 			}
 		}
 	}()
-	defer func() {
-		signal.Stop(sigCh)
-		close(sigCh)
+
+	defer rawInput(stdin)()
+	// Stoppable: a leftover stdin reader would swallow the caller's next
+	// input (e.g. the next question in `aigate identity add`).
+	defer copyStdin(s.ptm)()
+
+	shown := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(s.screen, s.ptm)
+		close(shown)
 	}()
-
-	// Raw mode: disable local echo and line buffering so every keystroke goes
-	// directly to the PTY master without being processed by the terminal driver.
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err == nil {
-		defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
+	err := s.cmd.Wait()
+	<-shown // ends once the program's side of the terminal is closed
+	if mw, ok := s.screen.(*MaskingWriter); ok {
+		_ = mw.Flush()
 	}
+	return err
+}
 
-	// Forward parent stdin → PTY master → child stdin, stopped once the child
-	// is done.
-	stopStdin := copyStdin(ptm)
-	defer stopStdin()
+// rawInput makes every key go straight to the program's terminal, which does
+// the echo and turns Ctrl+C into a signal. With output redirected, other
+// programs may be writing to this one, so line ends stay as they were.
+func rawInput(fd int) (restore func()) {
+	old, err := term.MakeRaw(fd)
+	if err != nil {
+		return func() {}
+	}
+	if !isTerminal(os.Stdout) {
+		if t, err := unix.IoctlGetTermios(fd, getTermios); err == nil {
+			t.Oflag |= unix.OPOST
+			_ = unix.IoctlSetTermios(fd, setTermios, t)
+		}
+	}
+	return func() { _ = term.Restore(fd, old) }
+}
 
-	// Copy PTY master output (child stdout+stderr) through the masker.
-	_, _ = io.Copy(out, ptm)
-
-	return cmd.Wait()
+func runSession(cmd *exec.Cmd, stdout, stderr io.Writer) error {
+	s, err := startSession(cmd, stdout, stderr)
+	if err != nil {
+		return err
+	}
+	return s.wait()
 }
 
 // copyStdin copies the terminal into dst until stop is called. It reads from

@@ -3,6 +3,8 @@ package services
 import (
 	"bytes"
 	"unicode/utf8"
+
+	"github.com/AxeForging/aigate/domain"
 )
 
 // JudgePayload is exactly what a model judge may send off the machine: the
@@ -33,8 +35,8 @@ func maskSecrets(text string) string {
 	if text == "" {
 		return ""
 	}
-	cfg := NewConfigService().InitDefaultConfig().MaskStdout
-	cfg.Presets = BuiltinPresetNames()
+	// Here a hidden harmless word costs nothing, so the old catch-all stays on.
+	cfg := domain.MaskStdout{Presets: BuiltinPresetNames(), Patterns: []domain.MaskPattern{oldNamePattern}}
 	var buf bytes.Buffer
 	mw, err := NewMaskingWriter(&buf, cfg)
 	if err != nil || mw == nil {

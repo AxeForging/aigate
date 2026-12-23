@@ -2,7 +2,9 @@ package services
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -29,6 +31,33 @@ func plainText(s string) string {
 		return r
 	}, s)
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// SafeText shows s as it is, with everything that isn't a visible character
+// escaped (\x1b, \n, \u202e): text from somebody else's file can't move the
+// cursor, start a line of its own or turn the reading direction.
+func SafeText(s string) string {
+	var b strings.Builder
+	for len(s) > 0 {
+		r, n := utf8.DecodeRuneInString(s)
+		if r == utf8.RuneError && n == 1 || !unicode.IsPrint(r) {
+			q := strconv.Quote(s[:n])
+			b.WriteString(q[1 : len(q)-1])
+		} else {
+			b.WriteString(s[:n])
+		}
+		s = s[n:]
+	}
+	return b.String()
+}
+
+// SafeList is SafeText for every entry, joined for one line.
+func SafeList(entries []string) string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = SafeText(TildePath(e))
+	}
+	return strings.Join(out, ", ")
 }
 
 func clipText(s string, n int) string {

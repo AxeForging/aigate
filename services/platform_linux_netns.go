@@ -85,7 +85,7 @@ func resolveAllowNet(hosts []string, lookup func(string) ([]net.IP, error)) (v4,
 		}
 		ips, err := lookup(h)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[aigate] warning: allow_net host %s doesn't resolve (%v); it stays blocked\n", h, err)
+			fmt.Fprintf(os.Stderr, "[aigate] warning: allow_net host %s doesn't resolve (%v); it stays blocked\n", SafeText(h), SafeText(err.Error()))
 			continue
 		}
 		for _, ip := range ips {

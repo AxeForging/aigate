@@ -17,8 +17,12 @@ services/        Core business logic
   platform.go                 Platform interface + Executor interface + resolvePatterns
   platform_linux.go           Linux: setfacl, groupadd/useradd, RunSandboxed dispatch, splitDNSByFamily
   platform_linux_bwrap.go     Linux bwrap path: buildBwrapArgs, runWithBwrap, runWithBwrapNetFilter
+  exec_rules_linux.go         deny_exec worked out per program, for both Linux sandboxes
+  sandbox_exec_linux.go       Last step without bwrap: aigate applies the rules, drops capabilities, runs the command
+  hide_linux.go               The mounts of that step, and of files that match deny_read later (system calls only)
   platform_linux_agents.go    Hide user runtime dir, agent/bus sockets, their env vars
   platform_linux_identity.go  Linux identity mounts (ssh key) + env; unshare fallback limits
+  network_list.go            allow_net on macOS: refuse to start, doctor, explain, init default
   platform_darwin.go          macOS: chmod +a, dscl, sandbox-exec (Seatbelt rules use resolved paths)
   identity_service.go         Identity validate / resolve (flag → folder → default) / per-identity allowlist
   identity_env.go             Env set/unset per identity (shared by Linux + macOS)
@@ -29,7 +33,7 @@ services/        Core business logic
   explain_service.go          aigate explain: path/command → access, layer, rule, fix
   audit_query.go              Dashboard rows (decisions) and identity cards, masked
   userns_check.go             Detect Ubuntu AppArmor user-namespace block + printed fix
-  pty.go                      PTY passthrough; stoppable stdin copy
+  pty.go                      PTY passthrough, or pipes when stdout is redirected; stoppable stdin copy
   judge_config.go             judge: settings, defaults, validation (env var names only)
   judge_service.go            Judge port, Chain (rules → models, strictest wins, fallback), adapter registry
   judge_rules.go              Local rules (keyword prefilters, µs per call)
@@ -44,6 +48,8 @@ services/        Core business logic
   rule_service.go             Rule CRUD (add/remove/list deny rules)
   runner_service.go           Sandboxed process launcher
   masker.go                   MaskingWriter + builtin mask_stdout presets
+  masker_values.go            Presets that judge the value: url_password, secret_value
+  masker_view.go              The line without colour codes, which presets match on
   audit_service.go            Append/read ~/.aigate/audit.jsonl; AuditWriter wraps run output
 
 internal/web/    Local dashboard (aigate serve)
@@ -88,11 +94,14 @@ scripts/test-vm.sh  Run the suite in throwaway VMs per distro (make test-vm DIST
 - **Executor interface**: All `exec.Command` calls go through `Executor`, enabling unit tests without root. Exception: `runWithBwrapNetFilter` uses `exec.Command` directly because it needs `cmd.Start()` + `ExtraFiles` for the info-fd pipe, which the Executor interface does not expose.
 - **bwrap-first on Linux**: `RunSandboxed` prefers bwrap when available; falls back to `unshare`-based shell scripts. bwrap uses declarative bind mounts (no shell injection risk), resolves symlinks for bind destinations, and handles capabilities via `--uid 0 --cap-add` for the network path.
 - **No CGO**: All platform operations use `exec.Command` to call system utilities (setfacl, groupadd, dscl, chmod, bwrap, slirp4netns, iptables/ip6tables).
+- **No host list on macOS**: `HostListRefusal` (`network_list.go`) is the one decision: `run`, `doctor`, `explain` and `DarwinPlatform.RunSandboxed` use it.
 - **IPv6 sandbox is opt-in by capability detection**: `ipv6SandboxSupported()` requires both kernel v6 enabled and `ip6tables` on PATH. Either missing → sandbox runs IPv4-only. Partial v6 (NAT but no filter) is refused — it would silently bypass `allow_net`.
-- **Config merging**: Global config (`~/.aigate/config.yaml`) + project config (`.aigate.yaml`) merge with project extending global.
+- **Config merging**: Global config (`~/.aigate/config.yaml`) + project config (`.aigate.yaml`) merge with project extending global. `ConfigService.ProjectRules` (`project_rules.go`) is the one place a project file is read and measured: what opens more than the person's own rules (under the active identity) stays out of `Config` until they said yes. `run`, `explain`, `status`, `doctor` and the dashboard all use it. A new config key must be classified in `TestProjectRules_EveryKeyIsDecided`. The yes (`project_yes.go`) is one 0600 file per project in `~/.aigate/projects`, holding resolved paths, never patterns or links. Text from a project file is printed through `SafeText`.
+- **`~/.aigate` is out of reach in every sandbox**: hidden and unwritable; `ConfigDirRefusal` stops a session that could change it through a link.
+- **Setup script values are arguments**: the unshare fallback passes paths, commands and hosts to its script with `scriptArgs`, never inside the text.
 - **Filesystem scope (`allowed_paths`)**: when non-empty, `$HOME` is replaced by an empty tmpfs (bwrap `--tmpfs`; rbind-stage + tmpfs in the unshare fallback; Seatbelt read+write denies on macOS) and only the workdir + allowed paths are bound back read-write. Non-scoped home files are invisible — reads AND writes blocked; deny rules are mounted after scope binds so they always win. Fallback fails closed (`exit 125`) if the hide cannot be established. `~/.aigate-scope-README` inside the sandbox + `/tmp/.aigate-policy` explain the policy to agents. Empty list = legacy behavior (home fully accessible).
 - **Identities**: only read from the global config (project `.aigate.yaml` identity keys are rejected). Under an identity, scope mode is forced: broad defaults (`~/.config`, `~/.local`, `~/.claude*`) are dropped, the identity's dirs are allowed, and any path touching another identity is a hard error. Env sets `CLAUDE_CONFIG_DIR`/`GH_CONFIG_DIR`/git author/`GIT_SSH_COMMAND` and unsets host credential vars. The identity on `~/.claude` leaves `CLAUDE_CONFIG_DIR` unset (Claude Code changes settings file + macOS Keychain item when it is set). Paths are compared resolved (`CanonicalPath`) because of symlinked homes.
-- **Judge is stricter-only**: outcomes are deny / ask / no-objection; no-objection prints nothing so Claude Code's own permissions apply. Hooks inside `aigate run` forward to a host-side broker socket, so config, provider credentials and audit stay outside the sandbox; judge credential env vars are removed from every sandbox. allow-once needs a TTY and lives in `~/.aigate` (hidden inside), so an agent can't approve itself.
+- **Judge is stricter-only**: outcomes are deny / ask / no-objection; no-objection prints nothing so Claude Code's own permissions apply. Hooks inside `aigate run` forward to a host-side broker socket, so config, provider credentials and audit stay outside the sandbox; judge credential env vars are removed from every sandbox (on macOS this has a limit, see "Variables of other programs" in the user guide). allow-once needs a TTY and lives in `~/.aigate` (hidden inside), so an agent can't approve itself.
 - **Audit log is append-only JSON Lines**: `AuditService` writes `run_started` / `blocked` events to `~/.aigate/audit.jsonl` under a mutex. `aigate serve` (`internal/web`) is a read-only dashboard over that file; it never mutates sandbox state. Keep the dashboard out of the sandbox enforcement path.
 
 ## Testing

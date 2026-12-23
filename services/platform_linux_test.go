@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -21,6 +23,7 @@ type mockExecutor struct {
 type mockCall struct {
 	Name string
 	Args []string
+	Env  []string
 }
 
 type mockResult struct {
@@ -47,11 +50,11 @@ func (m *mockExecutor) Run(name string, args ...string) ([]byte, error) {
 }
 
 func (m *mockExecutor) RunPassthrough(name string, args ...string) error {
-	return m.RunPassthroughWith(os.Stdout, os.Stderr, name, args...)
+	return m.RunPassthroughWith(nil, os.Stdout, os.Stderr, name, args...)
 }
 
-func (m *mockExecutor) RunPassthroughWith(_ io.Writer, _ io.Writer, name string, args ...string) error {
-	m.calls = append(m.calls, mockCall{Name: name, Args: args})
+func (m *mockExecutor) RunPassthroughWith(env []string, _ io.Writer, _ io.Writer, name string, args ...string) error {
+	m.calls = append(m.calls, mockCall{Name: name, Args: args, Env: env})
 	key := name
 	if len(args) > 0 {
 		key = fmt.Sprintf("%s %s", name, args[0])
@@ -334,7 +337,7 @@ func TestResolveAllowedIPs(t *testing.T) {
 }
 
 // testStage is a staged aigate binary for script-building tests.
-var testStage = sandboxExecStage{src: "/opt/aigate", dst: "/tmp/aigate-exec-test"}
+var testStage = sandboxExecStage{src: "/opt/aigate", dir: "/tmp/aigate-exec-test", alive: 20}
 
 func TestBuildNetFilterScript(t *testing.T) {
 	profile := domain.SandboxProfile{
@@ -345,7 +348,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 	}
 
 	t.Run("resolves hosts inside namespace via getent", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"api.anthropic.com", "1.2.3.4"}, false, profile, testStage, "echo", []string{"hello"})
+		script := netFilterScript([]string{"api.anthropic.com", "1.2.3.4"}, false, profile, testStage, "echo", []string{"hello"})
 		// Hostnames and raw IPs both go through getent inside the namespace.
 		for _, want := range []string{`getent ahostsv4 "api.anthropic.com"`, `getent ahostsv4 "1.2.3.4"`, "iptables -A OUTPUT -j REJECT"} {
 			if !strings.Contains(script, want) {
@@ -358,7 +361,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 	// (all ports) or port 53 to any address let traffic around allow_net —
 	// e.g. 1.1.1.1:443 was reachable when the host used 1.1.1.1 for DNS.
 	t.Run("DNS only to the slirp forwarder", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"example.com"}, true, profile, testStage, "echo", nil)
+		script := netFilterScript([]string{"example.com"}, true, profile, testStage, "echo", nil)
 		for _, want := range []string{
 			"iptables -A OUTPUT -d 10.0.2.3 -p udp --dport 53 -j ACCEPT",
 			"iptables -A OUTPUT -d 10.0.2.3 -p tcp --dport 53 -j ACCEPT",
@@ -377,7 +380,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 	})
 
 	t.Run("stops the run when the firewall isn't in place", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"example.com"}, true, profile, testStage, "echo", nil)
+		script := netFilterScript([]string{"example.com"}, true, profile, testStage, "echo", nil)
 		for _, want := range []string{
 			"iptables -C OUTPUT -j REJECT --reject-with icmp-admin-prohibited 2>/dev/null || {",
 			"ip6tables -C OUTPUT -j REJECT --reject-with icmp6-adm-prohibited 2>/dev/null || {",
@@ -394,21 +397,21 @@ func TestBuildNetFilterScript(t *testing.T) {
 	})
 
 	t.Run("contains resolv.conf fix", func(t *testing.T) {
-		script := buildNetFilterScript(nil, false, profile, testStage, "echo", nil)
+		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
 		if !strings.Contains(script, "nameserver 10.0.2.3") {
 			t.Error("script should set resolv.conf to slirp4netns DNS")
 		}
 	})
 
 	t.Run("contains wait for tap0", func(t *testing.T) {
-		script := buildNetFilterScript(nil, false, profile, testStage, "echo", nil)
+		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
 		if !strings.Contains(script, "ip addr show tap0") {
 			t.Error("script should wait for tap0 interface")
 		}
 	})
 
 	t.Run("waits for real DNS before resolving hosts", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"example.com", "other.com"}, false, profile, testStage, "echo", nil)
+		script := netFilterScript([]string{"example.com", "other.com"}, false, profile, testStage, "echo", nil)
 		// DNS readiness check should use the FIRST AllowNet host, not localhost
 		dnsWaitIdx := strings.Index(script, "getent ahostsv4 \"example.com\" >/dev/null")
 		if dnsWaitIdx == -1 {
@@ -420,15 +423,15 @@ func TestBuildNetFilterScript(t *testing.T) {
 	})
 
 	t.Run("retries host resolution on failure", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"example.com"}, false, profile, testStage, "echo", nil)
+		script := netFilterScript([]string{"example.com"}, false, profile, testStage, "echo", nil)
 		if !strings.Contains(script, "_attempt in 1 2 3") {
 			t.Error("should retry getent resolution")
 		}
 	})
 
 	t.Run("contains target command", func(t *testing.T) {
-		script := buildNetFilterScript(nil, false, profile, testStage, "mycommand", []string{"--flag", "value"})
-		if !strings.Contains(script, "exec /tmp/aigate-exec-test __sandbox-exec -- mycommand --flag value") {
+		script := netFilterScript(nil, false, profile, testStage, "mycommand", []string{"--flag", "value"})
+		if !strings.Contains(script, "exec /tmp/aigate-exec-test/aigate __sandbox-exec --alive 20 --stage /tmp/aigate-exec-test --hide \"/nonexistent/path/for/test\" -- mycommand --flag value") {
 			t.Errorf("script should exec the command through the capability drop, got:\n%s", script)
 		}
 	})
@@ -436,7 +439,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 	t.Run("goes back into the workdir before exec", func(t *testing.T) {
 		// The shell starts in the workdir as it was before the mounts; without
 		// the cd, relative paths would skip deny_read and scope.
-		script := buildNetFilterScript(nil, false, profile, testStage, "echo", nil)
+		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
 		cd := strings.LastIndex(script, "cd /tmp ||")
 		exec := strings.LastIndex(script, "exec /tmp/aigate-exec-test")
 		if cd == -1 || exec == -1 || cd > exec {
@@ -445,8 +448,8 @@ func TestBuildNetFilterScript(t *testing.T) {
 	})
 
 	t.Run("binds the aigate binary read-only before anything hides it", func(t *testing.T) {
-		script := buildNetFilterScript(nil, false, profile, testStage, "echo", nil)
-		bind := strings.Index(script, "mount --bind /opt/aigate /tmp/aigate-exec-test && mount -o remount,bind,ro /tmp/aigate-exec-test")
+		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
+		bind := strings.Index(script, "mount --bind /opt/aigate /tmp/aigate-exec-test/aigate && mount -o remount,bind,ro /tmp/aigate-exec-test/aigate")
 		if bind == -1 || bind > strings.Index(script, "aigate-policy") {
 			t.Errorf("script should bind the binary read-only first, got:\n%s", script)
 		}
@@ -454,7 +457,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 
 	t.Run("no firewall without allow_net", func(t *testing.T) {
 		// Own namespace (host loopback unreachable) but every host allowed.
-		script := buildNetFilterScript(nil, false, profile, testStage, "echo", nil)
+		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
 		if strings.Contains(script, "iptables") {
 			t.Errorf("no allow_net should mean no firewall rules, got:\n%s", script)
 		}
@@ -466,7 +469,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 	// IPv6 path: when ipv6Enabled=true, the script must also emit ip6tables
 	// rules, a v6 DNS forwarder, and AAAA resolution for allow_net hosts.
 	t.Run("emits ip6tables rules when ipv6Enabled", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"example.com"}, true, profile, testStage, "echo", nil)
+		script := netFilterScript([]string{"example.com"}, true, profile, testStage, "echo", nil)
 		for _, want := range []string{
 			"ip6tables -A OUTPUT -o lo -j ACCEPT",
 			"getent ahostsv6 \"example.com\"",
@@ -484,7 +487,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 	})
 
 	t.Run("omits ip6tables and fd00::3 when ipv6Enabled=false", func(t *testing.T) {
-		script := buildNetFilterScript([]string{"example.com"}, false, profile, testStage, "echo", nil)
+		script := netFilterScript([]string{"example.com"}, false, profile, testStage, "echo", nil)
 		if strings.Contains(script, "ip6tables") {
 			t.Errorf("script must not contain ip6tables when ipv6Enabled=false, got:\n%s", script)
 		}
@@ -529,15 +532,15 @@ func TestBuildOrchestrationScript(t *testing.T) {
 	inner := "echo hello world\n"
 
 	t.Run("embeds inner script via base64", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, false)
-		encoded := base64.StdEncoding.EncodeToString([]byte(inner))
+		script := buildOrchestrationScript(inner, false, 20)
+		encoded := base64.StdEncoding.EncodeToString([]byte("rm -f \"$0\"\n" + inner))
 		if !strings.Contains(script, encoded) {
 			t.Error("orchestration script should contain base64-encoded inner script")
 		}
 	})
 
 	t.Run("preserves stdin via fd 3", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, false)
+		script := buildOrchestrationScript(inner, false, 20)
 		if !strings.Contains(script, "exec 3<&0") {
 			t.Error("should save stdin to fd 3")
 		}
@@ -547,7 +550,7 @@ func TestBuildOrchestrationScript(t *testing.T) {
 	})
 
 	t.Run("uses two-layer unshare", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, false)
+		script := buildOrchestrationScript(inner, false, 20)
 		// Inner unshare should create net namespace (outer only creates user ns)
 		if !strings.Contains(script, "unshare --net --mount --pid --fork") {
 			t.Error("inner unshare should create net/mount/pid namespaces")
@@ -555,8 +558,8 @@ func TestBuildOrchestrationScript(t *testing.T) {
 	})
 
 	t.Run("runs slirp4netns inside user namespace", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, false)
-		if !strings.Contains(script, "slirp4netns --disable-host-loopback --configure $_SANDBOX_PID tap0") {
+		script := buildOrchestrationScript(inner, false, 20)
+		if !strings.Contains(script, "slirp4netns --exit-fd 20 --disable-host-loopback --configure $_SANDBOX_PID tap0") {
 			t.Error("should launch slirp4netns with sandbox PID")
 		}
 		if strings.Contains(script, "--enable-ipv6") {
@@ -565,14 +568,14 @@ func TestBuildOrchestrationScript(t *testing.T) {
 	})
 
 	t.Run("passes --enable-ipv6 to slirp4netns when ipv6Enabled=true", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, true)
-		if !strings.Contains(script, "slirp4netns --disable-host-loopback --enable-ipv6 --configure $_SANDBOX_PID tap0") {
+		script := buildOrchestrationScript(inner, true, 20)
+		if !strings.Contains(script, "slirp4netns --exit-fd 20 --disable-host-loopback --enable-ipv6 --configure $_SANDBOX_PID tap0") {
 			t.Errorf("ipv6Enabled=true should pass --enable-ipv6 to slirp4netns, got:\n%s", script)
 		}
 	})
 
 	t.Run("waits for namespace and cleans up", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, false)
+		script := buildOrchestrationScript(inner, false, 20)
 		if !strings.Contains(script, "readlink /proc/$_SANDBOX_PID/ns/net") {
 			t.Error("should wait for net namespace to differ from host")
 		}
@@ -624,107 +627,41 @@ func TestResolvePatterns_TildeDir(t *testing.T) {
 	}
 }
 
-func TestBuildExecDenyOverrides_Empty(t *testing.T) {
-	profile := domain.SandboxProfile{
-		Config:  domain.Config{DenyExec: nil},
-		WorkDir: "/tmp",
+// filled is the setup script build returns with its values written in.
+func filled(profile domain.SandboxProfile, build func(domain.SandboxProfile, *scriptArgs) string) string {
+	vals := &scriptArgs{}
+	script := build(profile, vals)
+	for i, v := range vals.list {
+		script = strings.ReplaceAll(script, fmt.Sprintf(`"${%d}"`, i+1), `"`+v+`"`)
 	}
-	result := buildExecDenyOverrides(profile)
-	if result != "" {
-		t.Errorf("buildExecDenyOverrides() with empty deny list should return empty, got %q", result)
-	}
+	return script
 }
 
-func TestBuildExecDenyOverrides_FullCommand(t *testing.T) {
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyExec: []string{"curl", "wget"},
-		},
-		WorkDir: "/tmp",
-	}
-	result := buildExecDenyOverrides(profile)
-
-	// Should create the deny script
-	if !strings.Contains(result, "/tmp/.aigate-deny-exec") {
-		t.Error("should create deny script at /tmp/.aigate-deny-exec")
-	}
-	// Should iterate PATH for each denied command
-	if !strings.Contains(result, "\"$_d/curl\"") {
-		t.Error("should search PATH for curl")
-	}
-	if !strings.Contains(result, "\"$_d/wget\"") {
-		t.Error("should search PATH for wget")
-	}
-	// Should mount --bind the deny script
-	if !strings.Contains(result, "mount --bind /tmp/.aigate-deny-exec") {
-		t.Error("should mount --bind deny script over binaries")
-	}
+func netFilterScript(hosts []string, ipv6 bool, profile domain.SandboxProfile, stage sandboxExecStage, cmd string, args []string) string {
+	return filled(profile, func(p domain.SandboxProfile, v *scriptArgs) string {
+		return buildNetFilterScript(hosts, ipv6, p, stage, cmd, args, v)
+	})
 }
 
-func TestBuildExecDenyOverrides_Subcommand(t *testing.T) {
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyExec: []string{"kubectl delete", "kubectl exec"},
-		},
-		WorkDir: "/tmp",
+// Whatever a config holds is data for the setup script, never part of it.
+func TestSetupScript_KeepsConfigValuesOutOfItsText(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	const odd = `x'"$(touch made)`
+	work := t.TempDir()
+	for _, name := range []string{odd, "bin"} {
+		if err := os.Mkdir(work+"/"+name, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	result := buildExecDenyOverrides(profile)
-
-	// Should NOT create the full-deny script (no full blocks)
-	if strings.Contains(result, "/tmp/.aigate-deny-exec") {
-		t.Error("should not create full deny script for subcommand-only rules")
+	vals := &scriptArgs{}
+	script := buildNetFilterScript([]string{odd}, true, domain.SandboxProfile{WorkDir: work, Config: domain.Config{
+		DenyRead: []string{odd}, DenyExec: []string{odd, odd + " sub"}, AllowNet: []string{odd}, AllowedPaths: []string{odd},
+	}}, testStage, "true", nil, vals)
+	if strings.Contains(script, "touch made") {
+		t.Errorf("a config value is part of the script:\n%s", script)
 	}
-	// Should create wrapper and original copy
-	if !strings.Contains(result, "/tmp/.aigate-orig-kubectl") {
-		t.Error("should copy original binary to /tmp/.aigate-orig-kubectl")
-	}
-	if !strings.Contains(result, "/tmp/.aigate-wrap-kubectl") {
-		t.Error("should create wrapper at /tmp/.aigate-wrap-kubectl")
-	}
-	// Should contain base64-encoded wrapper
-	if !strings.Contains(result, "base64 -d") {
-		t.Error("should decode wrapper from base64")
-	}
-	// Decode and verify the wrapper script content
-	// Extract the base64 portion
-	idx := strings.Index(result, "printf '%s' '")
-	if idx == -1 {
-		t.Fatal("could not find base64 content in script")
-	}
-	start := idx + len("printf '%s' '")
-	end := strings.Index(result[start:], "'")
-	encoded := result[start : start+end]
-	decoded, err := base64.StdEncoding.DecodeString(encoded)
-	if err != nil {
-		t.Fatalf("failed to decode wrapper: %v", err)
-	}
-	wrapper := string(decoded)
-	if !strings.Contains(wrapper, "delete)") {
-		t.Error("wrapper should contain case arm for 'delete'")
-	}
-	if !strings.Contains(wrapper, "exec)") {
-		t.Error("wrapper should contain case arm for 'exec'")
-	}
-	if !strings.Contains(wrapper, "/tmp/.aigate-orig-kubectl") {
-		t.Error("wrapper should exec the original binary from /tmp/.aigate-orig-kubectl")
-	}
-}
-
-func TestBuildExecDenyOverrides_Mixed(t *testing.T) {
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyExec: []string{"curl", "kubectl delete"},
-		},
-		WorkDir: "/tmp",
-	}
-	result := buildExecDenyOverrides(profile)
-
-	// Should have both full-deny and subcommand wrappers
-	if !strings.Contains(result, "/tmp/.aigate-deny-exec") {
-		t.Error("should create deny script for full command block")
-	}
-	if !strings.Contains(result, "/tmp/.aigate-orig-kubectl") {
-		t.Error("should create wrapper for subcommand block")
+	if !slices.Contains(vals.list, odd) || !slices.Contains(vals.list, work+"/"+odd) {
+		t.Errorf("the values don't reach the script unchanged: %q", vals.list)
 	}
 }
 
@@ -732,7 +669,7 @@ func TestBuildConfigDirOverride(t *testing.T) {
 	tmpDir := t.TempDir()
 	t.Setenv("HOME", tmpDir)
 
-	result := buildConfigDirOverride()
+	result := filled(domain.SandboxProfile{}, func(_ domain.SandboxProfile, v *scriptArgs) string { return buildConfigDirOverride(v) })
 	expected := tmpDir + "/.aigate"
 	if !strings.Contains(result, "mount -t tmpfs") {
 		t.Error("should mount tmpfs")
@@ -747,7 +684,7 @@ func TestBuildNetFilterScript_MountMakeRprivate(t *testing.T) {
 		Config:  domain.Config{},
 		WorkDir: "/tmp",
 	}
-	script := buildNetFilterScript(nil, false, profile, testStage, "echo", nil)
+	script := netFilterScript(nil, false, profile, testStage, "echo", nil)
 	if !strings.Contains(script, "mount --make-rprivate /") {
 		t.Error("net filter script should start with mount --make-rprivate /")
 	}
@@ -756,85 +693,6 @@ func TestBuildNetFilterScript_MountMakeRprivate(t *testing.T) {
 	procIdx := strings.Index(script, "mount -t proc proc /proc")
 	if rprivateIdx > procIdx {
 		t.Error("mount --make-rprivate should come before mount -t proc")
-	}
-}
-
-func TestBuildMountOverrides_IndependentMounts(t *testing.T) {
-	tmpDir := t.TempDir()
-	writeTestFile(t, tmpDir+"/secret1.txt", "secret")
-	writeTestFile(t, tmpDir+"/secret2.txt", "secret")
-
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyRead: []string{"secret1.txt", "secret2.txt"},
-		},
-		WorkDir: tmpDir,
-	}
-	result := buildMountOverrides(profile)
-
-	// Each mount should be on its own line (not joined with &&)
-	lines := strings.Split(strings.TrimSpace(result), "\n")
-	mountCount := 0
-	for _, line := range lines {
-		if strings.Contains(line, "mount --bind") {
-			mountCount++
-			// Each mount should have || true for resilience
-			if !strings.Contains(line, "|| true") {
-				t.Errorf("mount line should have || true: %s", line)
-			}
-		}
-	}
-	if mountCount != 2 {
-		t.Errorf("expected 2 independent mount commands, got %d", mountCount)
-	}
-
-	// Should NOT contain && between mount commands (cascading failure risk)
-	if strings.Contains(result, "mount --bind /tmp/.aigate-denied") &&
-		strings.Contains(result, "&& mount --bind") {
-		t.Error("mount commands should NOT be joined with && (cascading failure)")
-	}
-}
-
-func TestBuildMountOverrides_QuotesPaths(t *testing.T) {
-	tmpDir := t.TempDir()
-	writeTestFile(t, tmpDir+"/secret.txt", "secret")
-
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyRead: []string{"secret.txt"},
-		},
-		WorkDir: tmpDir,
-	}
-	result := buildMountOverrides(profile)
-	// Path should be quoted
-	expected := fmt.Sprintf("mount --bind /tmp/.aigate-denied \"%s/secret.txt\"", tmpDir)
-	if !strings.Contains(result, expected) {
-		t.Errorf("mount should quote path, got:\n%s", result)
-	}
-}
-
-func TestBuildMountOverrides_DirMount(t *testing.T) {
-	tmpDir := t.TempDir()
-	_ = os.MkdirAll(tmpDir+"/secrets", 0o755)
-
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyRead: []string{"secrets/"},
-		},
-		WorkDir: tmpDir,
-	}
-	result := buildMountOverrides(profile)
-
-	// Dir mount should use tmpfs and have || true
-	if !strings.Contains(result, "mount -t tmpfs") {
-		t.Error("dir mount should use tmpfs")
-	}
-	if !strings.Contains(result, "|| true") {
-		t.Error("dir mount should have || true for resilience")
-	}
-	// Should NOT create the file deny marker (no file mounts)
-	if strings.Contains(result, "printf '[aigate]") && strings.Contains(result, "/tmp/.aigate-denied\n") {
-		t.Error("file deny marker should not be created when there are only directory mounts")
 	}
 }
 
@@ -852,8 +710,7 @@ func TestRunUnshare_MountMakeRprivate(t *testing.T) {
 		t.Fatal("expected executor to be called")
 	}
 	last := mock.lastCall()
-	// The shell command is the last argument
-	shellCmd := last.Args[len(last.Args)-1]
+	shellCmd := last.Args[slices.Index(last.Args, "-c")+1]
 	if !strings.Contains(shellCmd, "mount --make-rprivate /") {
 		t.Error("runUnshare should include mount --make-rprivate /")
 	}
@@ -862,26 +719,8 @@ func TestRunUnshare_MountMakeRprivate(t *testing.T) {
 		t.Error("mount --make-rprivate should be the first command in the script")
 	}
 	// Verify exec is used before the command
-	if !strings.Contains(shellCmd, "__sandbox-exec -- echo hello") {
+	if !regexp.MustCompile(`__sandbox-exec --alive \d+ --stage \S+ -- echo hello`).MatchString(shellCmd) {
 		t.Error("runUnshare should exec the target command through the capability drop")
-	}
-}
-
-func TestBuildNetFilterScript_IncludesExecDeny(t *testing.T) {
-	profile := domain.SandboxProfile{
-		Config: domain.Config{
-			DenyExec: []string{"curl", "wget"},
-			DenyRead: []string{"/nonexistent/path/for/test"},
-		},
-		WorkDir: "/tmp",
-	}
-
-	script := buildNetFilterScript(nil, false, profile, testStage, "echo", []string{"hello"})
-	if !strings.Contains(script, "/tmp/.aigate-deny-exec") {
-		t.Error("net filter script should include exec deny overrides")
-	}
-	if !strings.Contains(script, ".aigate") {
-		t.Error("net filter script should include config dir override")
 	}
 }
 
@@ -926,5 +765,30 @@ func TestShellEscape_PreservesArgOrder(t *testing.T) {
 	want := "echo a 'b c' d"
 	if got != want {
 		t.Errorf("shellEscape = %q, want %q", got, want)
+	}
+}
+
+// Every way to start a sandbox starts it without what the session doesn't get.
+func TestSandboxEnv_InEveryMode(t *testing.T) {
+	for _, name := range []string{"GH_TOKEN", "SSH_AUTH_SOCK", "JUDGE_KEY"} {
+		t.Setenv(name, "canary")
+	}
+	t.Setenv("MY_TOKEN", "kept")
+	profile := domain.SandboxProfile{
+		WorkDir: t.TempDir(), UnsetEnv: []string{"JUDGE_KEY"},
+		Identity: &domain.ResolvedIdentity{Name: "work"},
+	}
+	mock := newMockExecutor()
+	p := &LinuxPlatform{exec: mock}
+	for name, run := range map[string]func(domain.SandboxProfile, string, []string, io.Writer, io.Writer) error{
+		"bwrap": p.runWithBwrap, "unshare": p.runUnshare, "unshare with slirp4netns": p.runWithNetFilter,
+	} {
+		if err := run(profile, "echo", nil, os.Stdout, os.Stderr); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		env := strings.Join(mock.lastCall().Env, "\n")
+		if strings.Contains(env, "canary") || !strings.Contains(env, "MY_TOKEN=kept") {
+			t.Errorf("%s was started with:\n%s", name, env)
+		}
 	}
 }

@@ -73,6 +73,7 @@ func (s *AuditService) Log(event AuditEvent) error {
 }
 
 func (s *AuditService) LogRunStarted(profile domain.SandboxProfile, cmd string, args []string) {
+	masking := profile.Config.MaskStdout.All()
 	_ = s.Log(AuditEvent{
 		Kind:     "run_started",
 		Identity: identityName(profile),
@@ -82,7 +83,7 @@ func (s *AuditService) LogRunStarted(profile domain.SandboxProfile, cmd string, 
 			"deny_read": len(profile.Config.DenyRead),
 			"deny_exec": len(profile.Config.DenyExec),
 			"allow_net": len(profile.Config.AllowNet),
-			"masking":   len(profile.Config.MaskStdout.Presets) + len(profile.Config.MaskStdout.Patterns),
+			"masking":   len(masking.Presets) + len(masking.Patterns),
 		},
 	})
 }

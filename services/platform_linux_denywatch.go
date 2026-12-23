@@ -27,13 +27,6 @@ import (
 // sandboxDenyMarker is where the deny marker is bound inside the sandbox.
 const sandboxDenyMarker = "/tmp/.aigate-denied"
 
-// coverScript hides each argument path inside the sandbox: folders get an
-// empty tmpfs, files the deny marker. Paths not visible there are skipped.
-const coverScript = `for p; do
-  [ -e "$p" ] || [ -L "$p" ] || continue
-  if [ -d "$p" ]; then mount -t tmpfs tmpfs "$p"; else mount --bind ` + sandboxDenyMarker + ` "$p"; fi || echo "$p" >&2
-done`
-
 // lateDenyWatch lists the absolute deny_read patterns and the folders to
 // watch for them. Patterns whose folder part has glob characters are not
 // watched.
@@ -95,21 +88,38 @@ func startLateDenyGuard(pid int, profile domain.SandboxProfile, known map[string
 		return noop
 	}
 	ownerFD, err := unix.IoctlRetInt(int(mnt.Fd()), unix.NS_GET_USERNS)
-	_ = mnt.Close()
 	if err != nil {
+		_ = mnt.Close()
 		warn(fmt.Errorf("find the sandbox's owner namespace: %w", err))
 		return noop
 	}
 	owner := os.NewFile(uintptr(ownerFD), "userns")
+	aigate, err := os.Open("/proc/self/exe") // still this one after an upgrade
+	closeFiles := func() {
+		_ = mnt.Close()
+		_ = owner.Close()
+		_ = aigate.Close()
+	}
+	if err != nil {
+		closeFiles()
+		warn(err)
+		return noop
+	}
 	cover := func(paths []string) {
 		if len(paths) == 0 {
 			return
 		}
-		args := append([]string{"--user=/proc/self/fd/3", fmt.Sprintf("--mount=/proc/%d/ns/mnt", pid),
-			fmt.Sprintf("--root=/proc/%d/root", pid), "--wd=/", "--preserve-credentials",
-			"--", "/bin/sh", "-c", coverScript, "sh"}, paths...)
+		root, err := os.Open(fmt.Sprintf("/proc/%d/root", pid))
+		if err != nil {
+			return // the session is over
+		}
+		defer root.Close() //nolint:errcheck
+		args := []string{"--user=/proc/self/fd/3", "--preserve-credentials", "--", fmt.Sprintf("/proc/self/fd/%d", lateAigate), SandboxExecArg, optEnter}
+		for _, p := range paths {
+			args = append(args, optHide, p)
+		}
 		cmd := exec.Command("nsenter", args...)
-		cmd.ExtraFiles = []*os.File{owner}
+		cmd.ExtraFiles = []*os.File{owner, lateMountNS - 3: mnt, lateRoot - 3: root, lateAigate - 3: aigate}
 		out, err := cmd.CombinedOutput()
 		if err != nil || len(bytes.TrimSpace(out)) > 0 {
 			fmt.Fprintf(os.Stderr, "[aigate] warning: couldn't hide a new file matching deny_read: %v %s\n", err, strings.TrimSpace(string(out)))
@@ -121,7 +131,7 @@ func startLateDenyGuard(pid int, profile domain.SandboxProfile, known map[string
 	abs, dirs := lateDenyWatch(profile.Config.DenyRead, profile.WorkDir)
 	ifd, err := unix.InotifyInit1(unix.IN_NONBLOCK | unix.IN_CLOEXEC)
 	if err != nil {
-		_ = owner.Close()
+		closeFiles()
 		warn(err)
 		return noop
 	}
@@ -177,6 +187,6 @@ func startLateDenyGuard(pid int, profile domain.SandboxProfile, known map[string
 	return func() {
 		_ = f.Close()
 		<-done
-		_ = owner.Close()
+		closeFiles()
 	}
 }

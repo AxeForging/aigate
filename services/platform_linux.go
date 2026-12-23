@@ -14,7 +14,10 @@ import (
 
 	"github.com/AxeForging/aigate/domain"
 	"github.com/AxeForging/aigate/helpers"
+	"golang.org/x/sys/unix"
 )
+
+const getTermios, setTermios = unix.TCGETS, unix.TCSETS
 
 func newPlatform(exec Executor) Platform {
 	return &LinuxPlatform{exec: exec}
@@ -195,7 +198,7 @@ func (p *LinuxPlatform) RunSandboxed(profile domain.SandboxProfile, cmd string, 
 		return p.runWithNetFilter(profile, cmd, args, stdout, stderr)
 	}
 	if len(profile.Config.AllowNet) > 0 {
-		return NoSlirpBlock()
+		return NoSlirpBlock(profile.AllowNetFiles)
 	}
 	fmt.Fprintln(os.Stderr, "[aigate] warning: slirp4netns not found — this session shares your network, so services on 127.0.0.1 and desktop sockets are reachable. Install slirp4netns to isolate them.")
 	if hasBwrap() {
@@ -217,28 +220,28 @@ func (p *LinuxPlatform) runUnshare(profile domain.SandboxProfile, cmd string, ar
 		"--",
 	}
 
-	stage, cleanup, err := stageSandboxExec()
+	stage, cleanup, err := stageSandboxExec(profile)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
 
 	var sb strings.Builder
+	vals := &scriptArgs{}
 	// Ensure inherited mounts are private so bind mounts work in all environments.
 	// Modern unshare --mount does this (util-linux 2.27+), but be explicit for safety.
 	sb.WriteString("mount --make-rprivate / 2>/dev/null || true\n")
 	sb.WriteString(stage.bindScript())
-	sb.WriteString(buildPolicyFile(profile))
-	sb.WriteString(buildScopeOverrides(profile))
-	sb.WriteString(buildConfigDirOverride())
-	sb.WriteString(buildMountOverrides(profile))
-	sb.WriteString(buildExecDenyOverrides(profile))
+	sb.WriteString(buildPolicyFile(profile, vals))
+	sb.WriteString(buildScopeOverrides(profile, vals))
+	sb.WriteString(buildConfigDirOverride(vals))
 	sb.WriteString(buildIdentityOverrides(profile))
 	sb.WriteString(buildAgentOverrides())
-	sb.WriteString(execAsCommand(stage.dst, profile.WorkDir, cmd, args))
+	sb.WriteString(terminalsOverride)
+	sb.WriteString(stage.execAsCommand(profile, cmd, args, vals))
 
-	fullArgs := append(unshareArgs, "sh", "-c", sb.String())
-	return p.exec.RunPassthroughWith(stdout, stderr, "unshare", fullArgs...)
+	fullArgs := append(append(unshareArgs, "sh", "-c", sb.String(), "sh"), vals.list...)
+	return p.exec.RunPassthroughWith(sandboxEnv(profile), stdout, stderr, "unshare", fullArgs...)
 }
 
 // hasSlirp4netns checks whether slirp4netns is available on the system.
@@ -327,15 +330,17 @@ func (p *LinuxPlatform) runWithNetFilter(profile domain.SandboxProfile, cmd stri
 		Bool("ipv6", ipv6Enabled).
 		Msg("starting sandbox with its own network namespace")
 
-	stage, cleanup, err := stageSandboxExec()
+	stage, cleanup, err := stageSandboxExec(profile)
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	innerScript := buildNetFilterScript(profile.Config.AllowNet, ipv6Enabled, profile, stage, cmd, args)
-	outerScript := buildOrchestrationScript(innerScript, ipv6Enabled)
+	vals := &scriptArgs{}
+	innerScript := buildNetFilterScript(profile.Config.AllowNet, ipv6Enabled, profile, stage, cmd, args, vals)
+	outerScript := buildOrchestrationScript(innerScript, ipv6Enabled, stage.alive)
 
-	return p.exec.RunPassthroughWith(stdout, stderr, "unshare", "--user", "--map-root-user", "--", "sh", "-c", outerScript)
+	fullArgs := append([]string{"--user", "--map-root-user", "--", "sh", "-c", outerScript, "sh"}, vals.list...)
+	return p.exec.RunPassthroughWith(sandboxEnv(profile), stdout, stderr, "unshare", fullArgs...)
 }
 
 // buildOrchestrationScript wraps the inner sandbox script with the two-process
@@ -345,21 +350,28 @@ func (p *LinuxPlatform) runWithNetFilter(profile domain.SandboxProfile, cmd stri
 // via fd 3, then launches slirp4netns in the foreground (user ns + host network)
 // to provide connectivity. When ipv6Enabled is true, slirp4netns is launched
 // with --enable-ipv6 so the inner namespace gets a v6 NAT path too.
-func buildOrchestrationScript(innerScript string, ipv6Enabled bool) string {
-	encoded := base64.StdEncoding.EncodeToString([]byte(innerScript))
+//
+// slirp4netns and the sandbox end once alive (see aliveFD) does: this script's
+// own cleanup doesn't run when a signal ends it or aigate.
+func buildOrchestrationScript(innerScript string, ipv6Enabled bool, alive int) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte("rm -f \"$0\"\n" + innerScript))
 
 	var sb strings.Builder
+
+	// Ctrl+C is for the command. The script goes on waiting for it.
+	sb.WriteString("trap : INT QUIT TERM HUP\n")
 
 	// Save stdin so the backgrounded sandbox can still read the terminal.
 	// POSIX non-interactive shells redirect background jobs' stdin from /dev/null.
 	sb.WriteString("exec 3<&0\n")
 
-	// Write the inner script to a temp file (avoids all quoting issues).
+	// Write the inner script to a temp file (avoids all quoting issues). It
+	// removes itself.
 	sb.WriteString("_AIGATE_INNER=$(mktemp /tmp/.aigate-inner-XXXXXX)\n")
 	fmt.Fprintf(&sb, "printf '%%s' '%s' | base64 -d > \"$_AIGATE_INNER\"\n", encoded)
 
 	// Start the sandbox in a new net/mount/pid namespace (background, stdin from fd 3).
-	sb.WriteString("unshare --net --mount --pid --fork -- sh \"$_AIGATE_INNER\" <&3 &\n")
+	sb.WriteString("unshare --net --mount --pid --fork -- sh \"$_AIGATE_INNER\" \"$@\" <&3 &\n")
 	sb.WriteString("_SANDBOX_PID=$!\n")
 	sb.WriteString("exec 3<&-\n")
 
@@ -369,18 +381,17 @@ func buildOrchestrationScript(innerScript string, ipv6Enabled bool) string {
 
 	// Launch slirp4netns: runs in user ns (has CAP_SYS_ADMIN) + host network.
 	// Its output is protocol chatter; a failed start shows up as no network.
+	v6 := ""
 	if ipv6Enabled {
-		sb.WriteString("slirp4netns --disable-host-loopback --enable-ipv6 --configure $_SANDBOX_PID tap0 >/dev/null 2>&1 &\n")
-	} else {
-		sb.WriteString("slirp4netns --disable-host-loopback --configure $_SANDBOX_PID tap0 >/dev/null 2>&1 &\n")
+		v6 = "--enable-ipv6 "
 	}
+	fmt.Fprintf(&sb, "slirp4netns --exit-fd %d --disable-host-loopback %s--configure $_SANDBOX_PID tap0 >/dev/null 2>&1 &\n", alive, v6)
 	sb.WriteString("_SLIRP_PID=$!\n")
 
-	// Wait for the sandbox to exit, then clean up.
-	sb.WriteString("wait $_SANDBOX_PID 2>/dev/null\n")
-	sb.WriteString("_EXIT=$?\n")
+	// Wait for the sandbox to exit, then clean up. A signal ends wait early.
+	sb.WriteString("wait $_SANDBOX_PID 2>/dev/null; _EXIT=$?\n")
+	sb.WriteString("while kill -0 $_SANDBOX_PID 2>/dev/null; do wait $_SANDBOX_PID 2>/dev/null; _EXIT=$?; done\n")
 	sb.WriteString("kill $_SLIRP_PID 2>/dev/null; wait $_SLIRP_PID 2>/dev/null\n")
-	sb.WriteString("rm -f \"$_AIGATE_INNER\"\n")
 	sb.WriteString("exit $_EXIT\n")
 
 	return sb.String()
@@ -396,13 +407,14 @@ func writeWaitForTap0(sb *strings.Builder) {
 // writeResolvConf points the sandbox's /etc/resolv.conf at the slirp4netns
 // DNS forwarder(s). When ipv6Enabled is true, fd00::3 is added so v6-only
 // hostnames resolve from inside the sandbox.
-func writeResolvConf(sb *strings.Builder, ipv6Enabled bool) {
-	sb.WriteString("echo 'nameserver 10.0.2.3' > /tmp/.aigate-resolv\n")
+func writeResolvConf(sb *strings.Builder, ipv6Enabled bool, stage sandboxExecStage) {
+	file := shellQuote(filepath.Join(stage.dir, "resolv.conf"))
+	fmt.Fprintf(sb, "echo 'nameserver 10.0.2.3' > %s\n", file)
 	if ipv6Enabled {
-		sb.WriteString("echo 'nameserver fd00::3' >> /tmp/.aigate-resolv\n")
+		fmt.Fprintf(sb, "echo 'nameserver fd00::3' >> %s\n", file)
 	}
-	sb.WriteString("mount --bind /tmp/.aigate-resolv /etc/resolv.conf 2>/dev/null || ")
-	sb.WriteString("mount --bind /tmp/.aigate-resolv $(readlink -f /etc/resolv.conf) 2>/dev/null || true\n")
+	fmt.Fprintf(sb, "mount --bind %s /etc/resolv.conf 2>/dev/null || ", file)
+	fmt.Fprintf(sb, "mount --bind %s $(readlink -f /etc/resolv.conf) 2>/dev/null || true\n", file)
 }
 
 // slirpDNSv4 and slirpDNSv6 are slirp4netns' DNS forwarders: the only DNS
@@ -418,7 +430,7 @@ const (
 // getent inside the namespace) + final REJECT.
 //
 // Layout matches the v6 mirror in writeIPv6Rules — keep them in sync.
-func writeIPv4Rules(sb *strings.Builder, allowNetHosts []string) {
+func writeIPv4Rules(sb *strings.Builder, allowNetHosts []string, vals *scriptArgs) {
 	sb.WriteString("iptables -A OUTPUT -o lo -j ACCEPT\n")
 	fmt.Fprintf(sb, "iptables -A OUTPUT -d %s -p udp --dport 53 -j ACCEPT\n", slirpDNSv4)
 	fmt.Fprintf(sb, "iptables -A OUTPUT -d %s -p tcp --dport 53 -j ACCEPT\n", slirpDNSv4)
@@ -426,13 +438,13 @@ func writeIPv4Rules(sb *strings.Builder, allowNetHosts []string) {
 	// Using localhost previously was wrong — it resolves from /etc/hosts,
 	// not DNS, so it passed before slirp4netns DNS (10.0.2.3) was ready.
 	if len(allowNetHosts) > 0 {
-		fmt.Fprintf(sb, "for i in $(seq 1 50); do getent ahostsv4 %q >/dev/null 2>&1 && break; sleep 0.1; done\n", allowNetHosts[0])
+		fmt.Fprintf(sb, "for i in $(seq 1 50); do getent ahostsv4 %s >/dev/null 2>&1 && break; sleep 0.1; done\n", vals.ref(allowNetHosts[0]))
 	}
 	// Resolve each AllowNet entry INSIDE the namespace and add iptables rules.
 	// This ensures the IPs match what the sandboxed process will get from DNS,
 	// avoiding mismatches from CDN anycast / DNS load balancing.
 	for _, host := range allowNetHosts {
-		fmt.Fprintf(sb, "for _attempt in 1 2 3; do _ips=$(getent ahostsv4 %q 2>/dev/null | awk '{print $1}' | sort -u); [ -n \"$_ips\" ] && break; sleep 0.5; done; for _ip in $_ips; do iptables -A OUTPUT -d \"$_ip\" -j ACCEPT; done\n", host)
+		fmt.Fprintf(sb, "for _attempt in 1 2 3; do _ips=$(getent ahostsv4 %s 2>/dev/null | awk '{print $1}' | sort -u); [ -n \"$_ips\" ] && break; sleep 0.5; done; for _ip in $_ips; do iptables -A OUTPUT -d \"$_ip\" -j ACCEPT; done\n", vals.ref(host))
 	}
 	sb.WriteString("iptables -A OUTPUT -j REJECT --reject-with icmp-admin-prohibited\n")
 	writeFirewallGuard(sb, "iptables -C OUTPUT -j REJECT --reject-with icmp-admin-prohibited")
@@ -456,7 +468,7 @@ func writeFirewallGuard(sb *strings.Builder, check string) {
 //
 // Only called when ipv6SandboxSupported() == true — otherwise the sandbox is
 // v4-only and v6 egress is unreachable via slirp4netns anyway.
-func writeIPv6Rules(sb *strings.Builder, allowNetHosts []string) {
+func writeIPv6Rules(sb *strings.Builder, allowNetHosts []string, vals *scriptArgs) {
 	sb.WriteString("ip6tables -A OUTPUT -o lo -j ACCEPT\n")
 	fmt.Fprintf(sb, "ip6tables -A OUTPUT -d %s -p udp --dport 53 -j ACCEPT\n", slirpDNSv6)
 	fmt.Fprintf(sb, "ip6tables -A OUTPUT -d %s -p tcp --dport 53 -j ACCEPT\n", slirpDNSv6)
@@ -465,10 +477,10 @@ func writeIPv6Rules(sb *strings.Builder, allowNetHosts []string) {
 		// resolution simply returns empty and no ip6tables rules get added,
 		// which means egress to v6 for that host is blocked (final REJECT).
 		// That's fine: the v4 path still allows it.
-		fmt.Fprintf(sb, "for i in $(seq 1 50); do getent ahostsv6 %q >/dev/null 2>&1 && break; sleep 0.1; done\n", allowNetHosts[0])
+		fmt.Fprintf(sb, "for i in $(seq 1 50); do getent ahostsv6 %s >/dev/null 2>&1 && break; sleep 0.1; done\n", vals.ref(allowNetHosts[0]))
 	}
 	for _, host := range allowNetHosts {
-		fmt.Fprintf(sb, "for _attempt in 1 2 3; do _ips=$(getent ahostsv6 %q 2>/dev/null | awk '{print $1}' | sort -u); [ -n \"$_ips\" ] && break; sleep 0.5; done; for _ip in $_ips; do ip6tables -A OUTPUT -d \"$_ip\" -j ACCEPT; done\n", host)
+		fmt.Fprintf(sb, "for _attempt in 1 2 3; do _ips=$(getent ahostsv6 %s 2>/dev/null | awk '{print $1}' | sort -u); [ -n \"$_ips\" ] && break; sleep 0.5; done; for _ip in $_ips; do ip6tables -A OUTPUT -d \"$_ip\" -j ACCEPT; done\n", vals.ref(host))
 	}
 	sb.WriteString("ip6tables -A OUTPUT -j REJECT --reject-with icmp6-adm-prohibited\n")
 	writeFirewallGuard(sb, "ip6tables -C OUTPUT -j REJECT --reject-with icmp6-adm-prohibited")
@@ -482,7 +494,7 @@ func writeIPv6Rules(sb *strings.Builder, allowNetHosts []string) {
 // loopback + DNS port 53 + dnsServersV6 + AAAA-resolved allowNetHosts + final
 // REJECT. ipv6Enabled must only be set when the caller has verified ip6tables
 // is available — a partial v6 ruleset is worse than none.
-func buildNetFilterScript(allowNetHosts []string, ipv6Enabled bool, profile domain.SandboxProfile, stage sandboxExecStage, cmd string, args []string) string {
+func buildNetFilterScript(allowNetHosts []string, ipv6Enabled bool, profile domain.SandboxProfile, stage sandboxExecStage, cmd string, args []string, vals *scriptArgs) string {
 	var sb strings.Builder
 
 	// Ensure inherited mounts are private so bind mounts work in all environments.
@@ -494,45 +506,36 @@ func buildNetFilterScript(allowNetHosts []string, ipv6Enabled bool, profile doma
 	sb.WriteString("mount -t proc proc /proc\n")
 
 	sb.WriteString(stage.bindScript())
-	writeNetSetup(&sb, allowNetHosts, ipv6Enabled)
+	writeNetSetup(&sb, allowNetHosts, ipv6Enabled, stage, vals)
 
-	// Write policy file + mount overrides (deny_read markers point here)
-	sb.WriteString(buildPolicyFile(profile))
-	sb.WriteString(buildScopeOverrides(profile))
-	sb.WriteString(buildConfigDirOverride())
-	sb.WriteString(buildMountOverrides(profile))
-	sb.WriteString(buildExecDenyOverrides(profile))
+	// deny_read and deny_exec come last, in the final step: they may be about
+	// programs this script uses.
+	sb.WriteString(buildPolicyFile(profile, vals))
+	sb.WriteString(buildScopeOverrides(profile, vals))
+	sb.WriteString(buildConfigDirOverride(vals))
 	sb.WriteString(buildIdentityOverrides(profile))
 	sb.WriteString(buildAgentOverrides())
-	sb.WriteString(execAsCommand(stage.dst, profile.WorkDir, cmd, args))
+	sb.WriteString(terminalsOverride)
+	sb.WriteString(stage.execAsCommand(profile, cmd, args, vals))
 	return sb.String()
 }
 
-// buildPolicyFile generates shell commands to write /tmp/.aigate-policy inside the
-// sandbox, summarizing all active restrictions. Deny markers and AI agents can
-// read this file to understand the full sandbox policy.
-func buildPolicyFile(profile domain.SandboxProfile) string {
-	var sb strings.Builder
-	sb.WriteString("{\n")
-	sb.WriteString("printf '[aigate] sandbox policy\\n\\n'\n")
-	if len(profile.Config.DenyRead) > 0 {
-		fmt.Fprintf(&sb, "printf 'deny_read: %s\\n'\n", strings.Join(profile.Config.DenyRead, ", "))
-		sb.WriteString("printf 'These files/directories appear empty or contain a deny marker inside the sandbox.\\n\\n'\n")
-	}
-	if len(profile.Config.DenyExec) > 0 {
-		fmt.Fprintf(&sb, "printf 'deny_exec: %s\\n'\n", strings.Join(profile.Config.DenyExec, ", "))
-		sb.WriteString("printf 'These commands are blocked both before and inside the sandbox.\\n\\n'\n")
-	}
-	if len(profile.Config.AllowNet) > 0 {
-		fmt.Fprintf(&sb, "printf 'allow_net: %s\\n'\n", strings.Join(profile.Config.AllowNet, ", "))
-		sb.WriteString("printf 'Only these hosts are reachable. All other outbound connections are rejected.\\n\\n'\n")
-	}
-	if len(profile.Config.AllowedPaths) > 0 {
-		fmt.Fprintf(&sb, "printf 'allowed_paths: %s\\n'\n", strings.Join(profile.Config.AllowedPaths, ", "))
-		sb.WriteString("printf 'Only the working directory and these paths are accessible. The rest of the home directory is hidden and the filesystem is read-only.\\n\\n'\n")
-	}
-	sb.WriteString("} > /tmp/.aigate-policy\n")
-	return sb.String()
+// scriptArgs collects the values a setup script works with: paths, commands
+// and hosts from the config. They reach the script as its arguments, so the
+// shell never reads one as part of the script.
+type scriptArgs struct{ list []string }
+
+// ref adds v and returns how the script refers to it, quotes included.
+func (a *scriptArgs) ref(v string) string {
+	a.list = append(a.list, v)
+	return fmt.Sprintf("\"${%d}\"", len(a.list))
+}
+
+// buildPolicyFile writes the summary of the active restrictions that agents
+// can read inside the sandbox. /tmp is the host's: the file is always a new
+// one (set -C), never what another session left at that place.
+func buildPolicyFile(profile domain.SandboxProfile, vals *scriptArgs) string {
+	return fmt.Sprintf("rm -f /tmp/.aigate-policy; (set -C; printf '%%s' %s > /tmp/.aigate-policy) 2>/dev/null || true\n", vals.ref(policyFileContent(profile)))
 }
 
 // buildScopeOverrides generates shell commands enforcing allowed_paths in the
@@ -544,9 +547,9 @@ func buildPolicyFile(profile domain.SandboxProfile) string {
 // Fail-closed: if the hide cannot be established, the run aborts rather than
 // silently running unscoped.
 //
-// Must run BEFORE buildConfigDirOverride and buildMountOverrides — mounts
+// Must run BEFORE buildConfigDirOverride and execAsCommand — mounts
 // placed under $HOME earlier would be shadowed by the tmpfs.
-func buildScopeOverrides(profile domain.SandboxProfile) string {
+func buildScopeOverrides(profile domain.SandboxProfile, vals *scriptArgs) string {
 	if len(profile.Config.AllowedPaths) == 0 {
 		return ""
 	}
@@ -565,26 +568,25 @@ func buildScopeOverrides(profile domain.SandboxProfile) string {
 	var sb strings.Builder
 	sb.WriteString("_scope_stage=$(mktemp -d /tmp/.aigate-scope-XXXXXX)\n")
 	fmt.Fprintf(&sb,
-		"if ! { mount --rbind \"%s\" \"$_scope_stage\" && mount -t tmpfs tmpfs \"%s\"; }; then echo '[aigate] failed to enforce allowed_paths scope' >&2; exit 125; fi\n",
-		home, home)
+		"if ! { mount --rbind %s \"$_scope_stage\" && mount -t tmpfs tmpfs %s; }; then echo '[aigate] failed to enforce allowed_paths scope' >&2; exit 125; fi\n",
+		vals.ref(home), vals.ref(home))
 
 	// Breadcrumb explaining why home appears mostly empty (mirrors the bwrap
 	// ~/.aigate-scope-README marker).
-	fmt.Fprintf(&sb, "printf '%s' > %q 2>/dev/null || true\n",
-		strings.ReplaceAll(scopeMarkerContent(profile), "'", `'\''`),
-		filepath.Join(home, ".aigate-scope-README"))
+	fmt.Fprintf(&sb, "printf '%%s' %s > %s 2>/dev/null || true\n",
+		vals.ref(scopeMarkerContent(profile)), vals.ref(filepath.Join(home, ".aigate-scope-README")))
 
 	rebind := func(path string, isDir bool) {
 		rel, relErr := filepath.Rel(home, path)
 		if relErr != nil || strings.HasPrefix(rel, "..") {
 			return // outside home: unaffected by the home tmpfs
 		}
-		src := "$_scope_stage/" + rel
+		src, dst := `"$_scope_stage"/`+vals.ref(rel), vals.ref(path)
 		if isDir {
-			fmt.Fprintf(&sb, "{ mkdir -p \"%s\" && mount --bind \"%s\" \"%s\"; } 2>/dev/null || true\n", path, src, path)
+			fmt.Fprintf(&sb, "{ mkdir -p %s && mount --bind %s %s; } 2>/dev/null || true\n", dst, src, dst)
 		} else {
-			fmt.Fprintf(&sb, "{ mkdir -p \"%s\" && touch \"%s\" && mount --bind \"%s\" \"%s\"; } 2>/dev/null || true\n",
-				filepath.Dir(path), path, src, path)
+			fmt.Fprintf(&sb, "{ mkdir -p %s && touch %s && mount --bind %s %s; } 2>/dev/null || true\n",
+				vals.ref(filepath.Dir(path)), dst, src, dst)
 		}
 	}
 	if profile.WorkDir != "" {
@@ -601,140 +603,15 @@ func buildScopeOverrides(profile domain.SandboxProfile) string {
 	return sb.String()
 }
 
-// buildMountOverrides generates shell commands to overmount denied paths.
-// Files are replaced with a marker containing an explicit deny message so AI
-// agents understand why the content is unavailable. Directories get a tmpfs
-// with a .aigate-denied marker file. Both point to /tmp/.aigate-policy for
-// the full restriction list.
-//
-// Each mount is independent — a failure to mount one path does not prevent
-// mounting others or executing subsequent sandbox setup.
-func buildMountOverrides(profile domain.SandboxProfile) string {
-	denyMsg := strings.TrimSuffix(DenyReadMarker(), "\n")
-	dirMsg := strings.TrimSuffix(DenyReadDirMarker(), "\n")
-
-	type mountEntry struct {
-		isDir bool
-		path  string
-	}
-
-	var entries []mountEntry
-	for _, pattern := range profile.Config.DenyRead {
-		paths, _ := resolvePatterns([]string{pattern}, profile.WorkDir)
-		for _, path := range paths {
-			if info, err := os.Stat(path); err == nil {
-				entries = append(entries, mountEntry{isDir: info.IsDir(), path: path})
-			}
-		}
-	}
-
-	if len(entries) == 0 {
-		return ""
-	}
-
+// buildConfigDirOverride hides ~/.aigate by mounting a tmpfs over it. Where it
+// is still there to be seen and can't be hidden, the run stops.
+func buildConfigDirOverride(vals *scriptArgs) string {
 	var sb strings.Builder
-
-	// Create the deny marker file for file-level overrides (standalone command).
-	hasFile := false
-	for _, e := range entries {
-		if !e.isDir {
-			hasFile = true
-			break
-		}
+	for _, dir := range configDirs() {
+		d := vals.ref(dir)
+		fmt.Fprintf(&sb, "[ ! -d %s ] || mount -t tmpfs -o size=4k tmpfs %s || { echo '[aigate] failed to hide ~/.aigate' >&2; exit 125; }\n", d, d)
 	}
-	if hasFile {
-		fmt.Fprintf(&sb, "printf '%s\\n' > /tmp/.aigate-denied\n", denyMsg)
-	}
-
-	// Each mount is independent — failures don't cascade.
-	for _, e := range entries {
-		if e.isDir {
-			fmt.Fprintf(&sb,
-				"{ mount -t tmpfs -o size=4k tmpfs \"%s\" && printf '%s\\n' > \"%s/.aigate-denied\" && mount -o remount,ro \"%s\"; } 2>/dev/null || true\n",
-				e.path, dirMsg, e.path, e.path)
-		} else {
-			fmt.Fprintf(&sb, "mount --bind /tmp/.aigate-denied \"%s\" 2>/dev/null || true\n", e.path)
-		}
-	}
-
 	return sb.String()
-}
-
-// buildExecDenyOverrides generates shell commands to kernel-enforce deny_exec
-// rules inside the sandbox using mount --bind overlays.
-//
-// Full command blocks (e.g. "curl"): creates a deny script and bind-mounts it
-// over every instance of the binary found in $PATH directories.
-//
-// Subcommand blocks (e.g. "kubectl delete"): creates a wrapper script with a
-// case-statement that checks arguments, copies the original binary aside, and
-// bind-mounts the wrapper over the original.
-func buildExecDenyOverrides(profile domain.SandboxProfile) string {
-	if len(profile.Config.DenyExec) == 0 {
-		return ""
-	}
-
-	var fullBlocks []string
-	subBlocks := make(map[string][]string) // base command -> list of denied subcommands
-
-	for _, entry := range profile.Config.DenyExec {
-		parts := strings.SplitN(entry, " ", 2)
-		if len(parts) == 2 {
-			subBlocks[parts[0]] = append(subBlocks[parts[0]], parts[1])
-		} else {
-			fullBlocks = append(fullBlocks, entry)
-		}
-	}
-
-	var sb strings.Builder
-
-	// Create the deny script for full command blocks (standalone command).
-	if len(fullBlocks) > 0 {
-		fmt.Fprintf(&sb, "printf '#!/bin/sh\\necho \"%s\" >&2\\nexit 126\\n' > /tmp/.aigate-deny-exec && chmod +x /tmp/.aigate-deny-exec\n",
-			DenyExecShellMessage(`$(basename "$0")`, `$(basename "$0")`))
-
-		// For each denied command, find all instances in PATH and overlay them.
-		// Each command is independent — a failure doesn't affect others.
-		for _, cmd := range fullBlocks {
-			fmt.Fprintf(&sb,
-				"for _d in $(echo \"$PATH\" | tr ':' ' '); do [ -x \"$_d/%s\" ] && mount --bind /tmp/.aigate-deny-exec \"$_d/%s\" 2>/dev/null; done\n",
-				cmd, cmd)
-		}
-	}
-
-	// Create wrapper scripts for subcommand blocks.
-	// Each wrapper is independent — a failure doesn't affect others.
-	for baseCmd, subs := range subBlocks {
-		// Build case statement arms for denied subcommands
-		var caseArms strings.Builder
-		for _, sub := range subs {
-			fmt.Fprintf(&caseArms, "%s) echo \"%s\" >&2; exit 126;; ", sub, DenyExecShellMessage(baseCmd+" "+sub, "'"+baseCmd+" "+sub+"'"))
-		}
-
-		safeName := filepath.Base(baseCmd)
-		wrapper := fmt.Sprintf("#!/bin/sh\nfor _a in \"$@\"; do case \"$_a\" in %s*) break;; esac; done\nexec /tmp/.aigate-orig-%s \"$@\"\n",
-			caseArms.String(), safeName)
-
-		encoded := base64.StdEncoding.EncodeToString([]byte(wrapper))
-
-		// Find the original binary, copy it aside, then mount wrapper over it
-		fmt.Fprintf(&sb,
-			"_orig=$(command -v %s 2>/dev/null) && if [ -n \"$_orig\" ]; then cp \"$_orig\" /tmp/.aigate-orig-%s && printf '%%s' '%s' | base64 -d > /tmp/.aigate-wrap-%s && chmod +x /tmp/.aigate-wrap-%s && mount --bind /tmp/.aigate-wrap-%s \"$_orig\" 2>/dev/null; fi\n",
-			shellQuote(baseCmd), safeName, encoded, safeName, safeName, safeName)
-	}
-
-	return sb.String()
-}
-
-// buildConfigDirOverride generates a shell command to hide ~/.aigate/ inside the
-// sandbox by mounting a tmpfs over it.
-func buildConfigDirOverride() string {
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return ""
-	}
-	configDir := filepath.Join(home, ".aigate")
-	return fmt.Sprintf("mount -t tmpfs -o size=4k tmpfs \"%s\" 2>/dev/null || true\n", configDir)
 }
 
 // shellEscape builds a shell-safe command string from a command and its arguments.

@@ -63,9 +63,8 @@ func DenyReadDirMarker() string {
 		Fix: outsideHint + "aigate allow read PATTERN (rules: cat /tmp/.aigate-policy)"}.String() + "\n"
 }
 
-// DenyExecShellMessage is text for a double-quoted sh echo: what names the
-// command (may be shell, e.g. $(basename "$0")), allowArg is the argument
-// for `aigate allow exec`.
+// DenyExecShellMessage is what a denied program prints inside the sandbox: what
+// names the command, allowArg is the argument for `aigate allow exec`.
 func DenyExecShellMessage(what, allowArg string) string {
 	return Block{What: "exec " + what, Layer: LayerRule, Reason: "it is in deny_exec",
 		Fix: outsideHint + "aigate allow exec " + allowArg}.String()
@@ -79,8 +78,8 @@ func DenyExecBlock(entry string) Block {
 
 // NoSlirpBlock: allow_net is set but can't be enforced, so the run stops
 // instead of silently going out unfiltered.
-func NoSlirpBlock() Block {
+func NoSlirpBlock(files []string) Block {
 	return Block{What: "this run", Layer: LayerSandbox,
 		Reason: "allow_net is set but slirp4netns is missing, so the network can't be filtered",
-		Fix:    "install slirp4netns (sudo apt install slirp4netns, or sudo dnf install slirp4netns), or remove the hosts with: aigate deny net HOST"}
+		Fix:    "install slirp4netns (sudo apt install slirp4netns, or sudo dnf install slirp4netns), or, to run with the whole network open, " + hostListFix(files)}
 }

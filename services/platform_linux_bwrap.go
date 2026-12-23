@@ -8,25 +8,16 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"github.com/creack/pty"
-	"golang.org/x/term"
-
 	"github.com/AxeForging/aigate/domain"
 	"github.com/AxeForging/aigate/helpers"
 )
-
-// hasBwrap checks whether bwrap (Bubblewrap) is available on the system.
-func hasBwrap() bool {
-	_, err := exec.LookPath("bwrap")
-	return err == nil
-}
 
 // slirpArgs builds the slirp4netns CLI args for a given sandbox child PID.
 // When ipv6Enabled is true, --enable-ipv6 is prepended so the inner namespace
@@ -46,8 +37,8 @@ func slirpArgs(childPID int, ipv6Enabled bool) []string {
 //
 // bwrap replaces the shell-script-based unshare approach:
 //   - Mount namespace is set up declaratively via flags (no shell injection risk)
-//   - deny_read: --bind deny-marker over files, --tmpfs over dirs
-//   - deny_exec: --bind deny stub or wrapper over binary paths
+//   - deny_read: --ro-bind deny-marker over files, --tmpfs over dirs
+//   - deny_exec: --ro-bind deny stub or wrapper over binary paths
 //   - Config protection: --tmpfs over ~/.aigate
 //   - cmd and args are passed directly after --, no shell escaping needed
 //
@@ -69,7 +60,7 @@ func (p *LinuxPlatform) runWithBwrap(profile domain.SandboxProfile, cmd string, 
 	bwrapArgs = append(bwrapArgs, cmd)
 	bwrapArgs = append(bwrapArgs, args...)
 
-	return p.exec.RunPassthroughWith(stdout, stderr, "bwrap", bwrapArgs...)
+	return p.exec.RunPassthroughWith(sandboxEnv(profile), stdout, stderr, "bwrap", bwrapArgs...)
 }
 
 // buildBwrapArgs constructs the bwrap argument list for the given profile.
@@ -143,6 +134,10 @@ func (p *LinuxPlatform) buildBwrapArgs(profile domain.SandboxProfile, tmpFiles *
 		if profile.WorkDir != "" {
 			exposedRoots = append(exposedRoots, profile.WorkDir)
 		}
+		realRoots := make([]string, len(exposedRoots))
+		for i, root := range exposedRoots {
+			realRoots[i] = realTarget(root)
+		}
 		for _, sensitive := range []string{
 			".ssh",
 			".gnupg",
@@ -156,13 +151,20 @@ func (p *LinuxPlatform) buildBwrapArgs(profile domain.SandboxProfile, tmpFiles *
 			if _, err := os.Stat(path); err != nil {
 				continue
 			}
-			if scoped && !underAny(path, exposedRoots) {
+			if profile.Config.ScopeFromProject {
+				args = append(args, keepReadOnly(realTarget(path), realRoots)...)
+				continue
+			}
+			real := realTarget(path) // a link can't be mounted over
+			if scoped && (!underAny(path, exposedRoots) || !underAny(real, realRoots)) {
 				continue // already hidden by the home tmpfs
 			}
-			args = append(args, "--ro-bind", path, path)
+			args = append(args, "--ro-bind", real, real)
 		}
 		// Hide aigate config directory completely.
-		args = append(args, "--tmpfs", filepath.Join(home, ".aigate"))
+		for _, dir := range configDirs() {
+			args = append(args, "--tmpfs", dir)
+		}
 	}
 
 	// Write the policy file to a temp path, then bind it to /tmp/.aigate-policy
@@ -179,13 +181,10 @@ func (p *LinuxPlatform) buildBwrapArgs(profile domain.SandboxProfile, tmpFiles *
 	// that share the same inode (hardlinks bypass path-based bind mounts).
 	denyMarkerPath := ""
 	if len(profile.Config.DenyRead) > 0 {
-		// Also at a fixed path: files that appear later are covered with it
-		// from outside (see platform_linux_denywatch.go).
 		if denyMarkerPath, err = writeTmpFile("aigate-denied-*", DenyReadMarker()); err != nil {
 			return nil, fmt.Errorf("write deny marker: %w", err)
 		}
 		*tmpFiles = append(*tmpFiles, denyMarkerPath)
-		args = append(args, "--ro-bind", denyMarkerPath, sandboxDenyMarker)
 	}
 	for _, pattern := range profile.Config.DenyRead {
 		paths, _ := resolvePatterns([]string{pattern}, profile.WorkDir)
@@ -198,33 +197,54 @@ func (p *LinuxPlatform) buildBwrapArgs(profile domain.SandboxProfile, tmpFiles *
 			if info.IsDir() {
 				args = append(args, "--tmpfs", path)
 			} else {
-				args = append(args, "--bind", denyMarkerPath, path)
+				args = append(args, "--ro-bind", denyMarkerPath, path)
 
 				// Deny hardlinks: find all paths in the workdir that share the
 				// same inode and add deny bind mounts for each.
 				hardlinks := findHardlinks(path, profile.WorkDir)
 				for _, link := range hardlinks {
-					args = append(args, "--bind", denyMarkerPath, link)
+					args = append(args, "--ro-bind", denyMarkerPath, link)
 				}
 			}
 		}
 	}
 
+	if denyMarkerPath != "" {
+		// Also at a fixed path: files that appear later are covered with it
+		// from outside (see platform_linux_denywatch.go).
+		args = append(args, "--ro-bind", denyMarkerPath, sandboxDenyMarker)
+	}
+
 	// deny_exec: bind deny stubs / wrappers over binary paths.
-	execArgs, execTmp, err := buildBwrapExecDenyArgs(profile)
+	agentArgs := bwrapAgentArgs()
+	execArgs, execTmp, err := buildBwrapExecDenyArgs(profile, append(slices.Clone(args), agentArgs...))
+	*tmpFiles = append(*tmpFiles, execTmp...)
 	if err != nil {
 		return nil, err
 	}
-	*tmpFiles = append(*tmpFiles, execTmp...)
 	args = append(args, execArgs...)
 
 	// After deny mounts so the identity's ssh key survives the ~/.ssh/ deny.
 	args = append(args, bwrapIdentityArgs(profile)...)
 
 	// Last, so it wins over the home and allowed_paths binds above.
-	args = append(args, bwrapAgentArgs()...)
+	args = append(args, agentArgs...)
 
 	return args, nil
+}
+
+// keepReadOnly is for a real path that would be read-only without scope mode:
+// the parts of it that the roots, which are bound writable, bring back stay so.
+func keepReadOnly(path string, roots []string) (args []string) {
+	for _, root := range roots {
+		switch {
+		case underAny(path, []string{root}):
+			args = append(args, "--ro-bind", path, path)
+		case underAny(root, []string{path}):
+			args = append(args, "--ro-bind", root, root)
+		}
+	}
+	return args
 }
 
 // policyFileContent returns the human-readable sandbox policy summary written
@@ -333,23 +353,10 @@ func (p *LinuxPlatform) runWithBwrapNetFilter(profile domain.SandboxProfile, cmd
 	defer blockW.Close() //nolint:errcheck
 
 	bwrapCmd := exec.Command("bwrap", bwrapArgs...)
+	bwrapCmd.Env = sandboxEnv(profile)
 	bwrapCmd.ExtraFiles = []*os.File{infoW, blockR}
 
-	// When stdout is a masking writer (not a raw *os.File) AND stdin is a TTY,
-	// use a PTY so the child sees an interactive terminal. Otherwise connect
-	// stdout/stderr directly so the masking writer receives the output.
-	var ptm *os.File
-	_, stdoutIsFile := stdout.(*os.File)
-	if !stdoutIsFile && term.IsTerminal(int(os.Stdin.Fd())) {
-		ptm, err = startBwrapWithPTY(bwrapCmd)
-		if err != nil {
-			helpers.Log.Warn().Err(err).Msg("PTY setup failed, falling back to plain pipe")
-			ptm = nil
-			err = startBwrapPlain(bwrapCmd, stdout, stderr)
-		}
-	} else {
-		err = startBwrapPlain(bwrapCmd, stdout, stderr)
-	}
+	program, err := startSession(bwrapCmd, stdout, stderr)
 	infoW.Close()  //nolint:errcheck // the child has its own copies
 	blockR.Close() //nolint:errcheck
 	if err != nil {
@@ -364,11 +371,7 @@ func (p *LinuxPlatform) runWithBwrapNetFilter(profile domain.SandboxProfile, cmd
 		if childPID > 0 {
 			syscall.Kill(childPID, syscall.SIGKILL) //nolint:errcheck
 		}
-		bwrapCmd.Process.Kill() //nolint:errcheck
-		bwrapCmd.Wait()         //nolint:errcheck
-		if ptm != nil {
-			ptm.Close() //nolint:errcheck
-		}
+		program.abort()
 		return cause
 	}
 
@@ -402,42 +405,8 @@ func (p *LinuxPlatform) runWithBwrapNetFilter(profile domain.SandboxProfile, cmd
 	}
 	blockW.Close() //nolint:errcheck
 
-	// PTY: forward terminal I/O and propagate resize events.
-	var outDone chan struct{}
-	if ptm != nil {
-		if ws, wsErr := pty.GetsizeFull(os.Stdin); wsErr == nil {
-			pty.Setsize(ptm, ws) //nolint:errcheck
-		}
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGWINCH)
-		go func() {
-			for range sigCh {
-				if ws, wsErr := pty.GetsizeFull(os.Stdin); wsErr == nil {
-					pty.Setsize(ptm, ws) //nolint:errcheck
-				}
-			}
-		}()
-		defer func() {
-			signal.Stop(sigCh)
-			close(sigCh)
-		}()
-		if oldState, rawErr := term.MakeRaw(int(os.Stdin.Fd())); rawErr == nil {
-			defer term.Restore(int(os.Stdin.Fd()), oldState) //nolint:errcheck
-		}
-		// Stoppable: a leftover stdin reader would swallow the caller's next
-		// input (e.g. the next prompt of aigate identity add).
-		stopStdin := copyStdin(ptm)
-		defer stopStdin()
-		outDone = make(chan struct{})
-		go func() { _, _ = io.Copy(stdout, ptm); close(outDone) }()
-	}
-
 	// Wait for bwrap to finish (and its output to drain); slirp stops after.
-	bwrapErr := bwrapCmd.Wait()
-	if ptm != nil {
-		<-outDone   // EIO once the sandbox side of the PTY is closed
-		ptm.Close() //nolint:errcheck
-	}
+	bwrapErr := program.wait()
 	if bwrapErr != nil {
 		helpers.Log.Debug().Str("slirp4netns", slirp.String()).Msg("network helper output")
 	}
@@ -491,12 +460,23 @@ func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Bui
 		return out, "", func() {}, err
 	}
 	defer readyR.Close() //nolint:errcheck
-	args = append([]string{"--ready-fd", "3", "--userns-path", "/proc/self/fd/4"}, args...)
+	// slirp4netns exits once aliveW closes, which the kernel does however
+	// aigate ends: cleanup doesn't run when a signal kills it.
+	aliveR, aliveW, err := os.Pipe()
+	if err != nil {
+		readyW.Close() //nolint:errcheck
+		removeAPI()
+		return out, "", func() {}, err
+	}
+	args = append([]string{"--ready-fd", "3", "--userns-path", "/proc/self/fd/4", "--exit-fd", "5"}, args...)
 	cmd := exec.Command("slirp4netns", args...)
 	cmd.Stdout, cmd.Stderr = out, out // protocol chatter; kept to explain a failure
-	cmd.ExtraFiles = []*os.File{readyW, userns}
-	if err := cmd.Start(); err != nil {
+	cmd.ExtraFiles = []*os.File{readyW, userns, aliveR}
+	err = cmd.Start()
+	aliveR.Close() //nolint:errcheck
+	if err != nil {
 		readyW.Close() //nolint:errcheck
+		aliveW.Close() //nolint:errcheck
 		removeAPI()
 		return out, "", func() {}, fmt.Errorf("start slirp4netns: %w", err)
 	}
@@ -504,6 +484,7 @@ func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Bui
 	cleanup = func() {
 		cmd.Process.Kill() //nolint:errcheck
 		cmd.Wait()         //nolint:errcheck
+		aliveW.Close()     //nolint:errcheck
 		removeAPI()
 	}
 	ready := make(chan error, 1)
@@ -531,29 +512,6 @@ func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Bui
 func appendBwrapNetArgs(args []string, cmd string, cmdArgs []string) []string {
 	args = append(args, "--unshare-net", "--info-fd", "3", "--block-fd", "4", "--", cmd)
 	return append(args, cmdArgs...)
-}
-
-// startBwrapPlain starts bwrap with direct stdout/stderr writers (no PTY).
-// The caller sets ExtraFiles (info-fd, block-fd).
-func startBwrapPlain(bwrapCmd *exec.Cmd, stdout, stderr io.Writer) error {
-	bwrapCmd.Stdin = os.Stdin
-	bwrapCmd.Stdout = stdout
-	bwrapCmd.Stderr = stderr
-	return bwrapCmd.Start()
-}
-
-// startBwrapWithPTY starts a bwrap command under a PTY so that child processes
-// see a TTY on stdout. Only called when stdin is a terminal and stdout is a
-// masking writer. Falls back to starting without a PTY if PTY creation fails.
-// Returns the PTY master fd (or nil on fallback), and any error.
-func startBwrapWithPTY(bwrapCmd *exec.Cmd) (*os.File, error) {
-	// pty.Start sets cmd.Stdin/Stdout/Stderr to the tty and calls cmd.Start.
-	// ExtraFiles (info pipe fd 3) are preserved across the fork.
-	ptm, err := pty.Start(bwrapCmd)
-	if err != nil {
-		return nil, fmt.Errorf("pty.Start: %w", err)
-	}
-	return ptm, nil
 }
 
 // readBwrapInfoPID reads the {"child-pid": N} JSON that bwrap writes to its
@@ -611,129 +569,88 @@ func walkForHardlinks(dir, excludePath string, dev uint64, ino uint64, links *[]
 	}
 }
 
-// resolveForBwrap resolves symlinks in path so it can be used as a bwrap bind
-// destination. bwrap cannot bind-mount over a symlink — it requires an actual
-// file/directory inode. Falls back to the original path if resolution fails.
-func resolveForBwrap(path string) string {
+// resolveLinks is path with its links resolved, or path as it is when that
+// fails. bwrap can't mount over a link.
+func resolveLinks(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		return resolved
 	}
 	return path
 }
 
-var bwrapDenyExecScript = "#!/bin/sh\necho \"" + DenyExecShellMessage(`$(basename "$0")`, `$(basename "$0")`) + "\" >&2\nexit 126\n"
-
 // buildBwrapExecDenyArgs generates bwrap bind-mount args for deny_exec rules.
 //
-// Full command blocks (e.g. "curl"): writes a deny stub and binds it over every
-// instance of the binary found via LookPath.
-//
-// Subcommand blocks (e.g. "kubectl delete"): writes a wrapper script and binds:
-//   - the original binary to /tmp/.aigate-orig-<cmd> (accessible by wrapper)
-//   - the wrapper over the original binary path
+// A program denied as a whole gets a stub over it. One with denied subcommands
+// (e.g. "kubectl delete") gets a script over it that starts the original, kept
+// at /tmp/.aigate-orig-<cmd>. The original is only there when the session sees
+// the program where it is, which mounts, all the other bwrap args, tell.
 //
 // Returns the bwrap args to append and temp file paths to clean up.
-func buildBwrapExecDenyArgs(profile domain.SandboxProfile) (bwrapArgs []string, tmpFiles []string, err error) {
-	if len(profile.Config.DenyExec) == 0 {
-		return nil, nil, nil
+func buildBwrapExecDenyArgs(profile domain.SandboxProfile, mounts []string) (bwrapArgs []string, tmpFiles []string, err error) {
+	rules := planExecRules(profile)
+	addScript := func(pattern, content string) (string, error) {
+		path, err := writeTmpFile(pattern, content)
+		if err != nil {
+			return "", fmt.Errorf("write deny_exec script: %w", err)
+		}
+		tmpFiles = append(tmpFiles, path)
+		if err := os.Chmod(path, 0o755); err != nil {
+			return "", fmt.Errorf("write deny_exec script: %w", err)
+		}
+		return path, nil
 	}
 
-	var fullBlocks []string
-	subBlocks := make(map[string][]string) // base command → denied subcommands
-
-	for _, entry := range profile.Config.DenyExec {
-		parts := strings.SplitN(entry, " ", 2)
-		if len(parts) == 2 {
-			subBlocks[parts[0]] = append(subBlocks[parts[0]], parts[1])
-		} else {
-			fullBlocks = append(fullBlocks, entry)
+	if len(rules.denied) > 0 {
+		stub, err := addScript("aigate-deny-exec-*", denyExecScript)
+		if err != nil {
+			return nil, tmpFiles, err
+		}
+		for _, real := range rules.denied {
+			bwrapArgs = append(bwrapArgs, "--ro-bind", stub, real)
 		}
 	}
-
-	// Full command blocks: one shared deny stub, bound over each binary.
-	// bwrap cannot bind-mount over symlinks as the destination — it needs a real
-	// file. Resolve symlinks so the bind lands on the actual inode.
-	if len(fullBlocks) > 0 {
-		stubPath, stubErr := writeTmpFile("aigate-deny-exec-*", bwrapDenyExecScript)
-		if stubErr != nil {
-			return nil, tmpFiles, fmt.Errorf("write deny exec stub: %w", stubErr)
-		}
-		if chmodErr := os.Chmod(stubPath, 0o755); chmodErr != nil {
-			os.Remove(stubPath) //nolint:errcheck
-			return nil, tmpFiles, fmt.Errorf("chmod deny exec stub: %w", chmodErr)
-		}
-		tmpFiles = append(tmpFiles, stubPath)
-
-		for _, cmd := range fullBlocks {
-			var destPaths []string
-			// Search $PATH for the binary.
-			if binPath, lookErr := exec.LookPath(cmd); lookErr == nil {
-				destPaths = append(destPaths, resolveForBwrap(binPath))
-			}
-			// Also search the workdir for local scripts/binaries.
-			if profile.WorkDir != "" {
-				wdPath := filepath.Join(profile.WorkDir, cmd)
-				if info, statErr := os.Stat(wdPath); statErr == nil && !info.IsDir() {
-					resolved := resolveForBwrap(wdPath)
-					alreadyCovered := false
-					for _, dp := range destPaths {
-						if dp == resolved {
-							alreadyCovered = true
-							break
-						}
-					}
-					if !alreadyCovered {
-						destPaths = append(destPaths, resolved)
-					}
-				}
-			}
-			for _, destPath := range destPaths {
-				bwrapArgs = append(bwrapArgs, "--bind", stubPath, destPath)
-			}
-		}
-	}
-
-	// Subcommand blocks: per-command wrapper that delegates to the original binary.
-	// The original is exposed inside the sandbox at /tmp/.aigate-orig-<cmd> via a
-	// bind mount from the host binary path — no copying of large binaries.
-	// Symlinks are resolved for the wrapper destination (bwrap constraint).
-	for baseCmd, subs := range subBlocks {
-		origPath, lookErr := exec.LookPath(baseCmd)
-		if lookErr != nil {
-			helpers.Log.Warn().Str("cmd", baseCmd).Msg("deny_exec subcommand: binary not found in PATH, skipping")
+	taken := map[string]bool{}
+	for _, l := range rules.limited {
+		if !showsOnHost(mounts, l.real) {
+			helpers.Log.Debug().Str("cmd", l.name).Msg("deny_exec subcommand: the session doesn't see this program")
 			continue
 		}
-
-		// The resolved (non-symlink) path is used as the bwrap bind destination.
-		resolvedPath := resolveForBwrap(origPath)
-		// Entries may be full paths (/opt/x/tool rm): only the name goes into
-		// file names.
-		safeName := filepath.Base(baseCmd)
-		origInSandbox := fmt.Sprintf("/tmp/.aigate-orig-%s", safeName)
-
-		var caseArms strings.Builder
-		for _, sub := range subs {
-			fmt.Fprintf(&caseArms, "%s) echo \"%s\" >&2; exit 126;; ", sub, DenyExecShellMessage(baseCmd+" "+sub, "'"+baseCmd+" "+sub+"'"))
+		original := "/tmp/.aigate-orig-" + filepath.Base(l.name)
+		for n := 2; taken[original]; n++ {
+			original = fmt.Sprintf("/tmp/.aigate-orig-%d-%s", n, filepath.Base(l.name))
 		}
-		wrapper := fmt.Sprintf("#!/bin/sh\nfor _a in \"$@\"; do case \"$_a\" in %s*) break;; esac; done\nexec %s \"$@\"\n",
-			caseArms.String(), origInSandbox)
-
-		wrapPath, wrapErr := writeTmpFile(fmt.Sprintf("aigate-wrap-%s-*", safeName), wrapper)
-		if wrapErr != nil {
-			return nil, tmpFiles, fmt.Errorf("write wrapper for %q: %w", baseCmd, wrapErr)
+		taken[original] = true
+		script, err := addScript("aigate-wrap-*", l.script(original))
+		if err != nil {
+			return nil, tmpFiles, err
 		}
-		if chmodErr := os.Chmod(wrapPath, 0o755); chmodErr != nil {
-			os.Remove(wrapPath) //nolint:errcheck
-			return nil, tmpFiles, fmt.Errorf("chmod wrapper for %q: %w", baseCmd, chmodErr)
-		}
-		tmpFiles = append(tmpFiles, wrapPath)
-
-		// Expose the original binary at origInSandbox (source may be a symlink —
-		// bwrap follows symlinks for the source, only the destination must be real).
-		bwrapArgs = append(bwrapArgs, "--bind", origPath, origInSandbox)
-		// Shadow the resolved binary path with the wrapper.
-		bwrapArgs = append(bwrapArgs, "--bind", wrapPath, resolvedPath)
+		bwrapArgs = append(bwrapArgs, "--ro-bind", l.real, original, "--ro-bind", script, l.real)
 	}
-
 	return bwrapArgs, tmpFiles, nil
+}
+
+// showsOnHost reports whether a sandbox with these bwrap args has at path, a
+// real path, the same file as the host: the last mount above it decides.
+func showsOnHost(args []string, path string) bool {
+	shows := false
+	for i := 0; i < len(args); i++ {
+		switch args[i] {
+		case "--bind", "--ro-bind":
+			from, to := realTarget(args[i+1]), realTarget(args[i+2])
+			if rel, err := filepath.Rel(to, path); err == nil && filepath.IsLocal(rel) {
+				shows = realTarget(filepath.Join(from, rel)) == path
+			}
+			i += 2
+		case "--tmpfs", "--dev", "--proc":
+			if rel, err := filepath.Rel(realTarget(args[i+1]), path); err == nil && filepath.IsLocal(rel) {
+				shows = false
+			}
+			i++
+		case "--setenv":
+			i += 2
+		case "--unsetenv":
+			i++
+		}
+	}
+	return shows
 }

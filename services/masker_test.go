@@ -3,6 +3,8 @@ package services
 import (
 	"bytes"
 	"io"
+	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -243,7 +245,7 @@ func TestMaskingWriter_ExtraPresets(t *testing.T) {
 
 func TestInitDefaultConfig_EnablesNewPresets(t *testing.T) {
 	presets := NewConfigService().InitDefaultConfig().MaskStdout.Presets
-	for _, want := range []string{"anthropic", "cloudflare", "github", "gitlab", "slack", "stripe", "google", "npm", "huggingface"} {
+	for _, want := range []string{"anthropic", "cloudflare", "github", "gitlab", "slack", "stripe", "google", "npm", "huggingface", "jwt", "url_password", "secret_value"} {
 		found := false
 		for _, p := range presets {
 			found = found || p == want
@@ -251,7 +253,7 @@ func TestInitDefaultConfig_EnablesNewPresets(t *testing.T) {
 		if !found {
 			t.Errorf("default config should enable %q", want)
 		}
-		if _, ok := builtinPresets[want]; !ok {
+		if !slices.Contains(BuiltinPresetNames(), want) {
 			t.Errorf("default preset %q is not a builtin", want)
 		}
 	}
@@ -358,8 +360,8 @@ func TestMaskingWriter_LongTailShown(t *testing.T) {
 	if _, err := mw.Write([]byte(long)); err != nil {
 		t.Fatal(err)
 	}
-	if buf.Len() != len(long) {
-		t.Errorf("want %d bytes shown, got %d", len(long), buf.Len())
+	if held := len(long) - buf.Len(); held > maskMaxHold {
+		t.Errorf("%d bytes held, want at most %d", held, maskMaxHold)
 	}
 }
 
@@ -429,5 +431,24 @@ func TestMaskingWriter_KeepsEscapeSequencesWhole(t *testing.T) {
 	}
 	if got := buf2.String(); strings.HasSuffix(got, "\x1b") {
 		t.Errorf("shown part ends with a bare ESC: %q", got)
+	}
+}
+
+func TestUsableMasking_KeepsWhatWorks(t *testing.T) {
+	good := domain.MaskPattern{Regex: `MINE-\d+`}
+	for name, tc := range map[string]struct {
+		in, want domain.MaskStdout
+		problems int
+	}{
+		"nothing configured stays off": {},
+		"all fine":                     {in: domain.MaskStdout{Presets: []string{"jwt"}, Patterns: []domain.MaskPattern{good}}, want: domain.MaskStdout{Presets: []string{"jwt"}, Patterns: []domain.MaskPattern{good}}},
+		"bad ones go":                  {in: domain.MaskStdout{Presets: []string{"nope", "jwt"}, Patterns: []domain.MaskPattern{{Regex: "["}, good}}, want: domain.MaskStdout{Presets: []string{"jwt"}, Patterns: []domain.MaskPattern{good}}, problems: 2},
+		"only a pattern is left":       {in: domain.MaskStdout{Presets: []string{"nope"}, Patterns: []domain.MaskPattern{good}}, want: domain.MaskStdout{Patterns: []domain.MaskPattern{good}}, problems: 1},
+		"none left: defaults":          {in: domain.MaskStdout{Presets: []string{"nope"}}, want: NewConfigService().InitDefaultConfig().MaskStdout, problems: 2},
+	} {
+		got, problems := UsableMasking(tc.in)
+		if !reflect.DeepEqual(got, tc.want) || len(problems) != tc.problems {
+			t.Errorf("%s: got %+v, problems %q", name, got, problems)
+		}
 	}
 }

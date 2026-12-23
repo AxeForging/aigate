@@ -34,8 +34,6 @@ import (
 // it under a folder: an aigate killed half way redoes it on the next run.
 
 const (
-	pipePrefix = `\\.\pipe\`
-
 	daclInfo     = windows.DACL_SECURITY_INFORMATION
 	inheritedACE = 0x10 // INHERITED_ACE
 
@@ -57,8 +55,6 @@ type grant struct {
 	mask     windows.ACCESS_MASK
 	optional bool // the session starts without it (a program folder that is Windows' own, a folder above)
 }
-
-func isPipe(path string) bool { return strings.HasPrefix(path, pipePrefix) }
 
 // capabilityName is the same for every session that may use path this way.
 // Every stat-only entry shares one: a folder's dates are no secret.

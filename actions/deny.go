@@ -46,11 +46,32 @@ func (a *DenyAction) ExecuteNet(c *cli.Context) error {
 	if c.Bool("verbose") {
 		helpers.SetupLogger("debug")
 	}
-	domains := c.StringSlice("except")
-	if len(domains) == 0 {
-		return fmt.Errorf("usage: aigate deny net --except <domain> [--except <domain>...]")
+	except, hosts := c.StringSlice("except"), []string(c.Args())
+	if len(except) > 0 && len(hosts) > 0 {
+		return fmt.Errorf("usage: write --except before each host: aigate deny net --except <domain> --except <domain>")
 	}
-	return a.addDeny(domain.RuleTypeNet, domains, c.Bool("dry-run"))
+	if len(except)+len(hosts) == 0 {
+		return fmt.Errorf("usage: aigate deny net --except <domain> [--except <domain>...]   (only these)\n       aigate deny net <domain> [domain...]   (take them off that list)")
+	}
+	cfg, err := a.configSvc.LoadGlobal()
+	if err != nil {
+		return fmt.Errorf("%w", helpers.ErrNotInitialized)
+	}
+	if len(except) > 0 {
+		err = a.ruleSvc.AddDenyRule(cfg, domain.RuleTypeNet, except)
+	} else {
+		err = a.ruleSvc.RemoveRule(cfg, domain.RuleTypeNet, hosts)
+	}
+	if err != nil {
+		return err
+	}
+	if c.Bool("dry-run") {
+		fmt.Print("[dry-run] Not saved. ")
+	} else if err := a.configSvc.SaveGlobal(cfg); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	printHosts(cfg)
+	return nil
 }
 
 // ExecutePath removes paths from the allowed_paths session scope. Note the

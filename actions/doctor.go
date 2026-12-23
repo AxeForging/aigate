@@ -62,6 +62,7 @@ func (a *DoctorAction) collect(online bool) []services.Check {
 		checks = append(checks, linuxChecks()...)
 	case "darwin":
 		checks = append(checks, darwinChecks()...)
+		checks = append(checks, a.networkChecks(cfg)...)
 	case "windows":
 		checks = append(checks, a.windowsChecks(cfg)...)
 	default:
@@ -108,9 +109,36 @@ func (a *DoctorAction) setupChecks(cfg *domain.Config, err error) []services.Che
 	if missing := a.configSvc.MissingDefaultPresets(cfg); len(missing) > 0 {
 		masks.Status, masks.Fix = services.StatusWarn, "aigate init --upgrade"
 		masks.Detail = "newer secret formats not masked yet: " + strings.Join(missing, ", ")
+	} else if a.configSvc.HasOldNamePattern(cfg) {
+		masks.Status, masks.Fix = services.StatusNote, "aigate init --upgrade"
+		masks.Detail += "; an old pattern also hides code such as token = getToken()"
+	}
+	merged := cfg
+	wd, _ := os.Getwd()
+	project, projectErr := a.configSvc.ProjectRules(cfg, wd, "")
+	if projectErr == nil {
+		merged = a.configSvc.Merge(cfg, project.Config)
+	}
+	if _, unusable := services.UsableMasking(merged.MaskStdout); len(unusable) > 0 {
+		masks.Status, masks.Fix = services.StatusWarn, "correct or remove them under mask_stdout in "+services.TildePath(path)+" or this folder's .aigate.yaml"
+		masks.Detail = "entries this version can't use: " + strings.Join(unusable, "; ")
+	}
+	checks := append([]services.Check{conf, masks}, services.ProjectChecks(project, projectErr)...)
+	profile := domain.SandboxProfile{Config: *merged, WorkDir: wd}
+	ids := services.NewIdentityService()
+	if id, err := ids.Resolve(cfg, "", wd); err == nil && id != nil { // problems with it are IdentityChecks' part
+		if allowed, err := ids.EffectiveAllowedPaths(merged, id, wd); err == nil {
+			profile.Config.AllowedPaths = allowed
+		}
+	}
+	if b := services.ConfigDirRefusal(profile); b != nil {
+		checks = append(checks, services.Check{
+			ID: "config-dir", Group: "Setup", Name: "config folder", Status: services.StatusFail,
+			Detail: "sessions won't start here: " + b.Reason, Fix: b.Fix,
+		})
 	}
 	if runtime.GOOS == "windows" { // no OS accounts there; what setup does is its own check (stat-roots)
-		return []services.Check{conf, masks}
+		return checks
 	}
 	groupOK, _ := a.platform.GroupExists(cfg.Group)
 	userOK, _ := a.platform.UserExists(cfg.User)
@@ -120,7 +148,7 @@ func (a *DoctorAction) setupChecks(cfg *domain.Config, err error) []services.Che
 		acct.Status, acct.Fix = services.StatusNote, "sudo aigate setup   # optional"
 		acct.Detail = "missing; only needed for on-disk ACL rules, sandboxing works without them"
 	}
-	return []services.Check{conf, masks, acct}
+	return append(checks, acct)
 }
 
 // tool reports a binary on PATH; missing is the status when it isn't there.
@@ -166,6 +194,20 @@ func darwinChecks() []services.Check {
 		{ID: "macos-keychain", Group: "Identities", Name: "claude logins (macOS)", Status: services.StatusNote,
 			Detail: "files, gh login, git author and ssh key are isolated per identity; Claude logins live in the Keychain, which a sandboxed process can still ask for. Use separate macOS users if that matters."},
 	}
+}
+
+func (a *DoctorAction) networkChecks(cfg *domain.Config) []services.Check {
+	if cfg == nil {
+		return nil
+	}
+	wd, _ := os.Getwd()
+	project, err := a.configSvc.ProjectRules(cfg, wd, "")
+	if err != nil { // stops the run with its own message
+		project = &services.ProjectRules{}
+	}
+	return services.NetworkChecks(runtime.GOOS, domain.SandboxProfile{
+		Config: *a.configSvc.Merge(cfg, project.Config), AllowNetFiles: a.configSvc.AllowNetFiles(cfg, project.File),
+	})
 }
 
 // socketCheck runs a real sandbox and checks that agent sockets and their env
@@ -217,7 +259,7 @@ func (a *DoctorAction) firewallCheck() services.Check {
 		msg := strings.TrimSpace(firstLine(err.Error() + " " + out.String()))
 		c.Status = services.StatusFail
 		c.Detail = "sessions with allow_net won't start: " + msg
-		c.Fix = "aigate doctor --report   # and open an issue with it; meanwhile: aigate deny net HOST to run without allow_net"
+		c.Fix = "aigate doctor --report   # and open an issue with it; meanwhile, to run with the whole network open: set `allow_net: []` in your config"
 		// Prefer the specific fix the block message names.
 		if _, fix, ok := strings.Cut(msg, "To allow: "); ok && !strings.HasPrefix(fix, "run aigate doctor") {
 			fix, _, _ = strings.Cut(fix, " (")

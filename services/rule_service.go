@@ -2,6 +2,9 @@ package services
 
 import (
 	"fmt"
+	"net"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/AxeForging/aigate/domain"
@@ -24,11 +27,24 @@ func (s *RuleService) AddDenyRule(cfg *domain.Config, ruleType domain.RuleType, 
 	case domain.RuleTypeExec:
 		cfg.DenyExec = appendUnique(cfg.DenyExec, patterns)
 	case domain.RuleTypeNet:
+		for _, p := range patterns {
+			if !canBeHost(p) {
+				return fmt.Errorf("%w: %q can't be a host; write one name or IP address, such as api.example.com, without https://, port or *", helpers.ErrInvalidRule, p)
+			}
+		}
 		cfg.AllowNet = appendUnique(cfg.AllowNet, patterns)
 	default:
 		return fmt.Errorf("%w: unknown rule type %q", helpers.ErrInvalidRule, ruleType)
 	}
 	return nil
+}
+
+var hostRe = regexp.MustCompile(`^(?i:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?\.)*(?i:[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?)\.?$`)
+
+// canBeHost reports whether allow_net can work with s: a name to look up or an
+// IP address.
+func canBeHost(s string) bool {
+	return net.ParseIP(s) != nil || len(strings.TrimSuffix(s, ".")) <= 253 && hostRe.MatchString(s)
 }
 
 func (s *RuleService) RemoveRule(cfg *domain.Config, ruleType domain.RuleType, patterns []string) error {
@@ -41,7 +57,14 @@ func (s *RuleService) RemoveRule(cfg *domain.Config, ruleType domain.RuleType, p
 	case domain.RuleTypeExec:
 		cfg.DenyExec = removePatterns(cfg.DenyExec, patterns)
 	case domain.RuleTypeNet:
-		cfg.AllowNet = removePatterns(cfg.AllowNet, patterns)
+		if len(cfg.AllowNet) == 0 {
+			return fmt.Errorf("%w: allow_net is empty, so sessions have the whole network; to limit it to some hosts: aigate deny net --except HOST", helpers.ErrInvalidRule)
+		}
+		left := removePatterns(cfg.AllowNet, patterns)
+		if !slices.ContainsFunc(left, canBeHost) {
+			return fmt.Errorf("%w: without a host in allow_net, sessions would have the whole network, so nothing was removed; if you want that, set `allow_net: []` in %s", helpers.ErrInvalidRule, "~/"+globalConfigDir+"/"+globalConfigFile)
+		}
+		cfg.AllowNet = left
 	default:
 		return fmt.Errorf("%w: unknown rule type %q", helpers.ErrInvalidRule, ruleType)
 	}

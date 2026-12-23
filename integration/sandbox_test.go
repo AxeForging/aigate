@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -361,6 +362,86 @@ func TestSandbox_MaskStdout_PromptWithoutNewline(t *testing.T) {
 	if _, err := c.ExpectString("got ok"); err != nil {
 		t.Fatalf("command did not continue after input: %v", err)
 	}
+	if err := cmd.Wait(); err != nil { // killing it early would leave its slirp4netns running
+		t.Errorf("run: %v", err)
+	}
+}
+
+// TestSandbox_MaskStdout_DefaultConfig: with the config `aigate init` writes,
+// tokens, named values and passwords in addresses are hidden in what a command
+// prints on a pipe and on a terminal, split writes included, and lookalikes
+// come through untouched.
+func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping sandbox integration test in short mode")
+	}
+	skipWithoutSandbox(t)
+	bin := buildBinary(t)
+	home := t.TempDir()
+	env := append(os.Environ(), "HOME="+home)
+	initCmd := exec.Command(bin, "init")
+	initCmd.Env = env
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+
+	jwt := "ey" + "J" + strings.Repeat("hbGciOi1", 4) + ".ey" + "J" + strings.Repeat("zdWIiOi2", 700) + "." + strings.Repeat("s1Gn", 8) // over 4096 bytes
+	val, pw := "q7Zp"+"4Lw9Tx2K"+"m8Vb3Nd6", "hunt"+"er2pw"
+	in := []string{
+		"jwt " + jwt + " end", "tool --api-key " + val + " run", "API_KEY=" + val, `{"password": "` + pw + `"}`,
+		"postgres://user:" + pw + "@host/db", "redis://:" + pw + "@cache:6379", "TOKEN=\x1b[32m" + val[:9] + "\x1b[1m" + val[9:] + "\x1b[0m ok",
+		"run --api-key s3cretvalue9XkQ next", "password: correcthorse", "password: string",
+		"--token-limit 4096", "API_KEY=$API_KEY", "token = getToken()", "git@github.com:org/repo", "http://localhost:3000/@fs/a@b",
+	}
+	want := []string{
+		"jwt eyJ*** end", "tool --api-key *** run", "API_KEY=***", `{"password": "***"}`,
+		"postgres://user:***@host/db", "redis://:***@cache:6379", "TOKEN=\x1b[32m***\x1b[1m\x1b[0m ok",
+		"run --api-key *** next", "password: ***", "password: string",
+		"--token-limit 4096", "API_KEY=$API_KEY", "token = getToken()", "git@github.com:org/repo", "http://localhost:3000/@fs/a@b",
+	}
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "in.txt"), []byte(strings.Join(in, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, block := range []string{"7", "1000", "8192"} { // dd writes in blocks of this size
+		cmd := exec.Command(bin, "run", "--", "/bin/sh", "-c", "dd if=in.txt bs="+block+" 2>/dev/null") // dd counts on stderr
+		cmd.Dir, cmd.Env = work, env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("run: %v\n%s", err, out)
+		}
+		if got := string(out); got != strings.Join(want, "\n")+"\n" {
+			t.Errorf("blocks of %s, got:\n%.3000q", block, got)
+		}
+	}
+
+	c, err := expect.NewConsole(expect.WithDefaultTimeout(10 * time.Second))
+	if err != nil {
+		t.Fatalf("expect.NewConsole: %v", err)
+	}
+	defer c.Close() //nolint:errcheck
+	cmd := exec.Command(bin, "run", "--", "/bin/sh", "-c", `cat in.txt; printf 'password: '; read x; echo "got $x"`)
+	cmd.Dir, cmd.Env = work, env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Tty(), c.Tty(), c.Tty()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer cmd.Process.Kill() //nolint:errcheck
+	seen, err := c.ExpectString("a@b\r\npassword: ")
+	if err != nil {
+		t.Fatalf("prompt not shown: %v\nseen: %.3000q", err, seen)
+	}
+	if !strings.Contains(seen, strings.Join(want, "\r\n")) {
+		t.Errorf("terminal shows:\n%.3000q", seen)
+	}
+	sendLine(t, c, "ok")
+	if _, err := c.ExpectString("got ok"); err != nil {
+		t.Fatalf("command did not continue after input: %v", err)
+	}
+	if err := cmd.Wait(); err != nil { // killing it early would leave its slirp4netns running
+		t.Errorf("run: %v", err)
+	}
 }
 
 // TestSandbox_DenyExecSubcommand verifies that subcommand-level deny rules
@@ -461,3 +542,68 @@ func TestSandbox_WorkdirAccessible(t *testing.T) {
 		t.Errorf("expected file content in output, got: %s", out)
 	}
 }
+
+// TestSandbox_MaskStdout_BrokenConfig: one entry aigate can't use costs only
+// that entry. It says so once, and never runs unmasked because of it.
+func TestSandbox_MaskStdout_BrokenConfig(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping sandbox integration test in short mode")
+	}
+	skipWithoutSandbox(t)
+	bin := buildBinary(t)
+	for _, tc := range []struct {
+		name, global, project, want string
+		problems                    []string
+	}{
+		{"unknown preset", "presets: [anthropic, not_yet_known]", "", "sk-ant-*** " + fakeGitlab + " MINE-1", []string{"not_yet_known"}},
+		{"invalid pattern", "presets: [anthropic]\n  patterns: [{regex: '[oops'}, {regex: 'MINE-\\d'}]", "", "sk-ant-*** " + fakeGitlab + " ***", []string{"[oops"}},
+		{"typo in the project file", "presets: [anthropic]", "presets: [gitlba]", "sk-ant-*** " + fakeGitlab + " MINE-1", []string{"gitlba"}},
+		{"two problems", "presets: [anthropic, nope]", "patterns: [{regex: '('}]", "sk-ant-*** " + fakeGitlab + " MINE-1", []string{"nope", `"("`}},
+		{"only the project file, with a typo", "presets: []", "presets: [gitlba]", "sk-*** glpat-*** MINE-1", []string{"gitlba", "built-in defaults"}},
+		{"nothing usable", "presets: [nope]\n  patterns: [{regex: '('}, {regex: ''}]", "", "sk-*** glpat-*** MINE-1", []string{"nope", `"("`, "empty", "built-in defaults"}},
+		{"all fine", "presets: [anthropic, gitlab]", "", "sk-ant-*** glpat-*** MINE-1", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := cliHome(t, "mask_stdout:\n  "+tc.global+"\n")
+			work := filepath.Join(home, "oss")
+			if tc.project != "" {
+				writeTree(t, work, 0o644, map[string]string{".aigate.yaml": "mask_stdout:\n  " + tc.project + "\n"})
+			}
+			cmd := exec.Command(bin, "run", "--", "/bin/echo", "sk-"+"ant-"+strings.Repeat("a1", 20), fakeGitlab, "MINE-1")
+			var stderr strings.Builder
+			cmd.Dir, cmd.Env, cmd.Stderr = work, append(os.Environ(), "HOME="+home), &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr.String())
+			}
+			if got := strings.TrimSpace(string(out)); got != tc.want {
+				t.Errorf("printed %q, want %q", got, tc.want)
+			}
+			said := strings.Count(stderr.String(), "[aigate] warning: mask_stdout")
+			if want := min(len(tc.problems), 1); said != want {
+				t.Errorf("warned %d times, want %d:\n%s", said, want, stderr.String())
+			}
+
+			if _, banner, _ := strings.Cut(stderr.String(), "[aigate] mask_stdout: "); strings.Contains(strings.SplitN(banner, "\n", 2)[0], "nope") {
+				t.Errorf("banner lists a preset that isn't in use: %s", banner)
+			}
+
+			doc := exec.Command(bin, "doctor", "--offline", "--json")
+			doc.Dir, doc.Env = work, cmd.Env
+			report, _ := doc.Output()
+			for _, p := range tc.problems {
+				if !strings.Contains(stderr.String(), p) {
+					t.Errorf("start doesn't mention %q:\n%s", p, stderr.String())
+				}
+				if quoted := strings.Trim(strconv.Quote(p), `"`); !strings.Contains(string(report), quoted) {
+					t.Errorf("doctor doesn't mention %q", p)
+				}
+			}
+			if bad := strings.Contains(string(report), "can't use"); bad != (len(tc.problems) > 0) {
+				t.Errorf("doctor reports unusable entries: %v, want %v", bad, !bad)
+			}
+		})
+	}
+}
+
+var fakeGitlab = "glp" + "at-" + strings.Repeat("b2", 10)

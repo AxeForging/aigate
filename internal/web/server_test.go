@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/AxeForging/aigate/internal/testhome"
+	"github.com/AxeForging/aigate/services"
 )
 
 // webHome is a temp HOME with two identities and an audit log that holds an
@@ -178,3 +179,66 @@ func TestDashboard_PageShowsSectionsAndHomeRelativePaths(t *testing.T) {
 func setHome(t *testing.T, dir string) { testhome.Set(t, dir) }
 
 func TestMain(m *testing.M) { os.Exit(testhome.Main(m, nil)) }
+
+// TestOverview_ProjectRules: the dashboard shows what a folder's .aigate.yaml
+// opens and what waits, as a session there would get it.
+func TestOverview_ProjectRules(t *testing.T) {
+	srv, _ := webHome(t)
+	home, _ := os.UserHomeDir()
+	work := filepath.Join(home, "work")
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(home, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projects := func() (page string, out []projectOverview) {
+		t.Helper()
+		_, body := get(t, srv.URL+"/api/overview")
+		var got overview
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatal(err)
+		}
+		_, page = get(t, srv.URL+"/")
+		return page, got.Projects
+	}
+	if _, got := projects(); got == nil || len(got) != 0 {
+		t.Errorf("want an empty list, got %+v", got)
+	}
+
+	event, _ := json.Marshal(map[string]any{"time": time.Now(), "kind": "run_started", "work_dir": work})
+	write(".aigate/audit.jsonl", string(event)+"\n"+string(event)+"\n")
+	write("work/.aigate.yaml", `allowed_paths: ["~/notes\u202e<b>"]`)
+	page, got := projects()
+	if len(got) != 1 || got[0].Folder != "~/work" || len(got[0].Waiting) != 1 || len(got[0].Allowed) != 0 {
+		t.Fatalf("waiting: %+v", got)
+	}
+	const text = `read and change files in ~/notes\u202e<b>`
+	if got[0].Waiting[0] != text || !strings.HasPrefix(got[0].Command, "aigate allow project ") {
+		t.Errorf("shows %+v", got[0])
+	}
+	if !strings.Contains(page, `~/notes\u202e&lt;b&gt;`) || !strings.Contains(page, got[0].Command) {
+		t.Error("the page doesn't show what waits, escaped")
+	}
+
+	svc := services.NewConfigService()
+	global, err := svc.LoadGlobal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := svc.ProjectRules(global, work, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rules.SayYes(); err != nil {
+		t.Fatal(err)
+	}
+	write(".aigate/audit.jsonl", "") // a folder with a yes is shown without recent sessions too
+	if _, got = projects(); len(got) != 1 || len(got[0].Waiting) != 0 || len(got[0].Allowed) != 1 || got[0].Allowed[0] != text {
+		t.Errorf("after the yes: %+v", got)
+	}
+	write("work/.aigate.yaml", "allowed_paths: [")
+	if page, got = projects(); len(got) != 1 || got[0].Error == "" || !strings.Contains(page, "no session starts here") {
+		t.Errorf("broken file: %+v", got)
+	}
+}

@@ -117,6 +117,21 @@ function renderPolicy() {
   list('allowed-paths', rules.allowed_paths, 'scope off — all of $HOME is reachable');
 }
 
+// renderProjects shows what each folder's .aigate.yaml opens and what waits.
+function renderProjects(projects) {
+  const el = document.querySelector('[data-list="projects"]');
+  if (!el) return;
+  el.innerHTML = projects.map((p) => {
+    let help = '';
+    if (p.error) help = ' — no session starts here';
+    else if (p.waiting.length) help = ` — left out until you say yes. Run in that folder: <code>${escapeHtml(p.command)}</code>`;
+    else if (!p.allowed.length) help = ' — opens nothing beyond your own rules';
+    const lines = [...(p.error ? [p.error] : []), ...p.waiting.map((t) => `Waiting: ${t}`), ...p.allowed.map((t) => `Open, with your yes: ${t}`)];
+    return `<article class="card policy"><h3>${escapeHtml(p.folder)}</h3><p class="policy-help">.aigate.yaml${help}</p>
+      <ul>${lines.map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul></article>`;
+  }).join('');
+}
+
 function renderBars(byRule) {
   const el = document.querySelector('[data-field="bars"]');
   if (!el) return;
@@ -358,6 +373,7 @@ async function refresh() {
     setText('[data-field="rule-scope"]', (rules.allowed_paths || []).length);
     state.rules = rules;
     keepFocus(renderPolicy);
+    renderProjects(data.projects || []);
     renderBars(data.counters.by_rule);
     renderLatest(data.last_blocked);
     renderSpark(data.events || []);

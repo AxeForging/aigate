@@ -574,6 +574,9 @@ button, input, select { font: inherit; color: inherit; }
 .policy li:last-child { border-bottom: 0; }
 .policy li.muted { font-family: var(--font); }
 .policy li.list-more { border-bottom: 0; padding-top: var(--s1); font-family: var(--font); }
+.projects { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: var(--s4); }
+.projects:empty { display: none; }
+.projects h3, .projects code { overflow-wrap: anywhere; }
 
 .badge {
   min-width: 26px;
@@ -647,7 +650,7 @@ button, input, select { font: inherit; color: inherit; }
   .decision-body { grid-column: 1 / -1; }
   .section-head { flex-direction: column; align-items: flex-start; }
   .filters { grid-template-columns: minmax(0, 1fr); }
-  .policy-grid { grid-template-columns: minmax(0, 1fr); }
+  .policy-grid, .projects { grid-template-columns: minmax(0, 1fr); }
   .btn, .copy, .tabs a, .identity summary { min-height: 44px; }
   .paths div { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .decisions { max-height: none; overflow: visible; mask-image: none; }

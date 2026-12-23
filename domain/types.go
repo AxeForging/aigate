@@ -1,5 +1,7 @@
 package domain
 
+import "slices"
+
 // RuleType identifies the category of sandbox rule.
 type RuleType string
 
@@ -36,6 +38,21 @@ type MaskPattern struct {
 type MaskStdout struct {
 	Presets  []string      `yaml:"presets"`
 	Patterns []MaskPattern `yaml:"patterns"`
+
+	// Project is what a project's .aigate.yaml adds. It is applied to what
+	// the rest leaves, so it can't get in its way.
+	Project *MaskStdout `yaml:"-"`
+}
+
+// All is everything that is masked, in one list.
+func (m MaskStdout) All() MaskStdout {
+	if m.Project == nil {
+		return m
+	}
+	return MaskStdout{
+		Presets:  append(slices.Clone(m.Presets), m.Project.Presets...),
+		Patterns: append(slices.Clone(m.Patterns), m.Project.Patterns...),
+	}
 }
 
 // Config represents the aigate configuration file.
@@ -54,10 +71,13 @@ type Config struct {
 	// can't filter by host, so there allow_net is not applied and sessions
 	// have no network unless this is set. Global config only: a cloned repo
 	// must not be able to open the network.
-	WindowsAllowNetwork bool           `yaml:"windows_allow_network,omitempty"`
-	AllowedPaths        []string       `yaml:"allowed_paths"`
-	ResourceLimits      ResourceLimits `yaml:"resource_limits"`
-	MaskStdout          MaskStdout     `yaml:"mask_stdout"`
+	WindowsAllowNetwork bool     `yaml:"windows_allow_network,omitempty"`
+	AllowedPaths        []string `yaml:"allowed_paths"`
+	// ScopeFromProject: the project's file turned scope mode on. What was
+	// read-only without it stays so.
+	ScopeFromProject bool           `yaml:"-"`
+	ResourceLimits   ResourceLimits `yaml:"resource_limits"`
+	MaskStdout       MaskStdout     `yaml:"mask_stdout"`
 
 	// Identities are only read from the global config; a project
 	// .aigate.yaml may not set them (a cloned repo must not pick one).
@@ -144,4 +164,6 @@ type SandboxProfile struct {
 	// Ports are published from the sandbox to the host's 127.0.0.1 (Linux
 	// with its own network namespace; elsewhere the network is shared).
 	Ports []int
+	// AllowNetFiles are the config files the allow_net hosts come from.
+	AllowNetFiles []string
 }

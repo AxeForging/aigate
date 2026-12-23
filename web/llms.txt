@@ -1,6 +1,6 @@
 # aigate
 
-> OS-level sandbox for AI coding agents. Kernel-enforced file, command, and network isolation — like a Python venv, but for AI permissions.
+> OS-level sandbox for AI coding agents. Kernel-enforced file and command isolation, and network isolation on Linux — like a Python venv, but for AI permissions.
 
 aigate wraps Claude Code, Cursor, Copilot, Aider, and any other AI coding tool in a sandbox enforced by the operating system kernel, not the application. Application-level permission systems (`.claudeignore`, `permissions.deny`) can be bypassed; aigate uses POSIX ACLs, Linux namespaces (bubblewrap), and egress allowlists so the restriction can't be worked around from inside the tool.
 
@@ -9,15 +9,15 @@ aigate wraps Claude Code, Cursor, Copilot, Aider, and any other AI coding tool i
 - **File isolation**: POSIX ACLs (Linux) / macOS ACLs deny read access to secrets, regardless of what the AI tool tries
 - **Filesystem scope**: `allowed_paths` hides everything in `$HOME` except the working directory and explicitly allowed paths — non-scoped files are invisible at the kernel level, for both reads and writes
 - **Process isolation**: Bubblewrap (`bwrap`) + mount namespaces on Linux; Seatbelt on macOS
-- **Network isolation**: `bwrap --unshare-net` + `slirp4netns` + `iptables`/`ip6tables` restrict egress to an allowlist of domains
+- **Network isolation**: `bwrap --unshare-net` + `slirp4netns` + `iptables`/`ip6tables` restrict egress to an allowlist of domains on Linux. macOS can't limit the network to a list of hosts yet: sessions there have the whole network, and one with an `allow_net` list doesn't start
 - **Identities**: separate Claude Code / GitHub CLI logins, git author and ssh key per account (work, personal, clients); a session only sees its own identity's logins. Set up with `aigate identity add NAME`, bind folders with `aigate identity use NAME`, check with `aigate whoami`. On macOS, Claude logins live in the Keychain and are not access-isolated between identities.
 - **Command blocking**: deny execution of specific commands (e.g. `curl`, `wget`, `ssh`)
-- **Output masking**: redact secrets (Anthropic, OpenAI, AWS, GitHub, Cloudflare, GitLab, Slack, Stripe, Google, npm, Hugging Face tokens) from stdout/stderr before they reach the terminal
+- **Output masking**: redact secrets (Anthropic, OpenAI, AWS, GitHub, Cloudflare, GitLab, Slack, Stripe, Google, npm, Hugging Face tokens, JWTs, passwords in URLs, values after names such as `--api-key` or `PASSWORD=`) from stdout/stderr before they reach the terminal. Covers printed output only, not what the agent reads or sends to its model
 - **Audit log + dashboard**: every run and blocked action is recorded to `~/.aigate/audit.jsonl`; `aigate serve` exposes a local web dashboard over it
 
 ## Configuration
 
-Global config lives at `~/.aigate/config.yaml`, created by `aigate init` with sensible defaults (deny rules for `.env`, `secrets/`, `.ssh/`, `*.pem`, etc.). Projects can extend the global rules with a `.aigate.yaml` in the project root, adding `deny_read` and `allow_net` entries per project.
+Global config lives at `~/.aigate/config.yaml`, created by `aigate init` with sensible defaults (deny rules for `.env`, `secrets/`, `.ssh/`, `*.pem`, etc.). Projects can extend the global rules with a `.aigate.yaml` in the project root, adding `deny_read` and `allow_net` entries per project (`allow_net` works on Linux only). What a project file opens beyond the global config applies only after the user says yes.
 
 ## Who it's for
 

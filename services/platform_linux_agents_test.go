@@ -135,7 +135,7 @@ func TestBuildAgentOverrides_FailsClosedAndUnsets(t *testing.T) {
 	t.Setenv("XDG_RUNTIME_DIR", custom)
 	script := buildAgentOverrides()
 
-	if !strings.Contains(script, "mount -t tmpfs tmpfs \""+custom+"\" || {") || !strings.Contains(script, "exit 125") {
+	if !strings.Contains(script, "mount -t tmpfs -o mode=700 tmpfs \""+custom+"\" || {") || !strings.Contains(script, "exit 125") {
 		t.Errorf("runtime dir hide must abort on failure, got:\n%s", script)
 	}
 	if !strings.Contains(script, "unset "+strings.Join(agentEnvVars, " ")) {

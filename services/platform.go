@@ -30,7 +30,8 @@ type Platform interface {
 type Executor interface {
 	Run(name string, args ...string) ([]byte, error)
 	RunPassthrough(name string, args ...string) error
-	RunPassthroughWith(stdout, stderr io.Writer, name string, args ...string) error
+	// RunPassthroughWith runs name with env, or with aigate's own when it is nil.
+	RunPassthroughWith(env []string, stdout, stderr io.Writer, name string, args ...string) error
 }
 
 // RealExecutor executes real OS commands.
@@ -41,23 +42,13 @@ func (e *RealExecutor) Run(name string, args ...string) ([]byte, error) {
 }
 
 func (e *RealExecutor) RunPassthrough(name string, args ...string) error {
-	return e.RunPassthroughWith(os.Stdout, os.Stderr, name, args...)
+	return e.RunPassthroughWith(nil, os.Stdout, os.Stderr, name, args...)
 }
 
-func (e *RealExecutor) RunPassthroughWith(stdout, stderr io.Writer, name string, args ...string) error {
-	// When stdout is a masking writer (not a raw *os.File), child processes that
-	// inspect their stdout file descriptor would see a pipe instead of a TTY.
-	// Interactive programs like claude detect this and refuse to start or enter
-	// batch/print mode. Using a PTY preserves the TTY illusion while still
-	// allowing the masker to intercept output.
-	if _, isFile := stdout.(*os.File); !isFile {
-		return runWithPTY(stdout, name, args...)
-	}
+func (e *RealExecutor) RunPassthroughWith(env []string, stdout, stderr io.Writer, name string, args ...string) error {
 	cmd := exec.Command(name, args...)
-	cmd.Stdin = os.Stdin
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	return cmd.Run()
+	cmd.Env = env
+	return runSession(cmd, stdout, stderr)
 }
 
 // DetectPlatform returns the appropriate Platform for the current OS.
@@ -89,6 +80,11 @@ func resolveScopedPaths(profile domain.SandboxProfile) []string {
 	}
 	return out
 }
+
+// pipePrefix starts the name of a Windows named pipe, which allowed_paths may list.
+const pipePrefix = `\\.\pipe\`
+
+func isPipe(path string) bool { return strings.HasPrefix(path, pipePrefix) }
 
 // underAny reports whether path equals or is contained in any of the roots.
 func underAny(path string, roots []string) bool {
