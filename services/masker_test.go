@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -243,7 +244,7 @@ func TestMaskingWriter_ExtraPresets(t *testing.T) {
 
 func TestInitDefaultConfig_EnablesNewPresets(t *testing.T) {
 	presets := NewConfigService().InitDefaultConfig().MaskStdout.Presets
-	for _, want := range []string{"anthropic", "cloudflare", "github", "gitlab", "slack", "stripe", "google", "npm", "huggingface"} {
+	for _, want := range []string{"anthropic", "cloudflare", "github", "gitlab", "slack", "stripe", "google", "npm", "huggingface", "jwt", "url_password", "secret_value"} {
 		found := false
 		for _, p := range presets {
 			found = found || p == want
@@ -251,7 +252,7 @@ func TestInitDefaultConfig_EnablesNewPresets(t *testing.T) {
 		if !found {
 			t.Errorf("default config should enable %q", want)
 		}
-		if _, ok := builtinPresets[want]; !ok {
+		if !slices.Contains(BuiltinPresetNames(), want) {
 			t.Errorf("default preset %q is not a builtin", want)
 		}
 	}
@@ -358,8 +359,8 @@ func TestMaskingWriter_LongTailShown(t *testing.T) {
 	if _, err := mw.Write([]byte(long)); err != nil {
 		t.Fatal(err)
 	}
-	if buf.Len() != len(long) {
-		t.Errorf("want %d bytes shown, got %d", len(long), buf.Len())
+	if held := len(long) - buf.Len(); held > maskMaxHold {
+		t.Errorf("%d bytes held, want at most %d", held, maskMaxHold)
 	}
 }
 

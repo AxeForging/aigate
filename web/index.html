@@ -455,7 +455,7 @@ $ aigate run -- claude
         </div>
         <div class="glass-card usecase-card">
           <h3>Stop credential exfiltration</h3>
-          <p>Deny read on <code>.env</code>, <code>secrets/</code>, and SSH keys, then mask API keys and tokens (Anthropic, OpenAI, GitHub, Cloudflare, Stripe, Slack and more) that still make it into stdout.</p>
+          <p>Deny read on <code>.env</code>, <code>secrets/</code>, and SSH keys, then mask API keys and tokens (Anthropic, OpenAI, GitHub, Cloudflare, Stripe, Slack, JWTs, passwords in URLs and more) that still make it into stdout. Masking covers printed output only, not what the agent reads or sends to its model.</p>
           <code>aigate deny read .env secrets/ *.pem</code>
         </div>
         <div class="glass-card usecase-card">

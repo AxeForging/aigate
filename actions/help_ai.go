@@ -175,6 +175,9 @@ CONFIGURATION
         - google
         - npm
         - huggingface
+        - jwt
+        - url_password
+        - secret_value
 
   Example .aigate.yaml (project-level, adds to global):
     deny_read:
@@ -198,6 +201,9 @@ OUTPUT MASKING (mask_stdout)
   Redacts secrets from stdout/stderr before they reach the terminal. Applied in
   addition to kernel-level sandbox protections (defense-in-depth).
 
+  It covers printed output only. It does not change what the agent reads, or
+  what the agent sends to its model: use deny_read to keep a file from it.
+
   Built-in presets:
     openai      sk-... / sk-proj-...           → sk-***
     anthropic   sk-ant-...                     → sk-ant-***
@@ -212,9 +218,18 @@ OUTPUT MASKING (mask_stdout)
     google      AIza... API keys               → AIza***
     npm         npm_...                        → npm_***
     huggingface hf_...                         → hf_***
+    jwt         eyJ....eyJ....signature        → eyJ***
+    url_password  scheme://user:PASSWORD@host  → scheme://user:***@host
+    secret_value  --api-key VALUE, API_KEY=VALUE, "password": "VALUE"
+                                               → --api-key ***, API_KEY=***, "password": "***"
 
-  All 13 presets are enabled by default for new configs (aigate init). Older
-  configs keep their list: aigate init --upgrade adds the missing ones.
+  secret_value goes by the name (…token, …secret, …password, api_key, …) and by
+  the look of the value. References ($API_KEY, <your-key>, getToken()), paths and
+  plain words stay; only NAME=word and --name=word hide a plain word too.
+
+  All 16 presets are enabled by default for new configs (aigate init). Older
+  configs keep their list: aigate doctor names what is missing and
+  aigate init --upgrade adds it. aigate never changes a config unasked.
 
   Pattern options:
     regex            RE2-compatible regular expression (required)
@@ -228,9 +243,9 @@ OUTPUT MASKING (mask_stdout)
           show_prefix: 0                   # → ***
         - regex: "token-[a-zA-Z0-9]{16}"
           show_prefix: 6                   # → token-***
-        - regex: "(?:password|secret)\\s*[=:]\\s*\\S+"
+        - regex: "ticket\\s*[=:]\\s*\\S+"
           show_prefix: 0
-          case_insensitive: true           # catches PASSWORD=, Password=, etc.
+          case_insensitive: true           # catches TICKET=, Ticket:, etc.
 
 WHAT THE AI AGENT SEES INSIDE THE SANDBOX
   Startup banner on stderr:

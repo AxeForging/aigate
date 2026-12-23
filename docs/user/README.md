@@ -335,16 +335,16 @@ mask_stdout:
     - google
     - npm
     - huggingface
-  patterns:
-    # Generic key=value / key: value assignments for common secret names
-    - regex: "(?:api_?key|secret|password|passwd|token|credential)\\s*[=:]\\s*\\S+"
-      show_prefix: 0
-      case_insensitive: true
+    - jwt
+    - url_password
+    - secret_value
 ```
 
 ### Output Masking (mask_stdout)
 
 `mask_stdout` intercepts stdout and stderr from the sandboxed process and redacts secrets before they reach your terminal. This is an **application-layer** protection on top of the kernel-level sandbox — it prevents secrets from appearing in logs, CI output, or terminal recordings.
+
+> **Printed output only.** Masking changes what you see. It does not change what the agent reads, or what it sends to its model. To keep a secret from the agent, deny the file (`deny_read`).
 
 **Built-in presets:**
 
@@ -363,12 +363,32 @@ mask_stdout:
 | `google` | `AIza...` API keys | `AIza***` |
 | `npm` | `npm_...` tokens | `npm_***` |
 | `huggingface` | `hf_...` tokens | `hf_***` |
+| `jwt` | JSON Web Tokens on their own, `eyJ….eyJ….signature` | `eyJ***` |
+| `url_password` | the password in `scheme://user:PASSWORD@host` | `postgres://user:***@host/db` |
+| `secret_value` | the value after a secret-looking flag or name | `--api-key ***`, `API_KEY=***`, `"password": "***"` |
+
+`secret_value` looks at two things:
+
+- **The name** ends in `token`, `secret`, `password`, `passphrase`, `credential`, `api_key`, `access_key`, `private_key` or the like, in any spelling (`apiKey`, `X-Api-Key`, `DB_PASSWORD`). `--token-limit`, `max_tokens` and `--password-file` are other names.
+- **The value** looks like a secret. References and code stay: `API_KEY=$API_KEY`, `${TOKEN}`, `<your-key>`, `token = getToken()`, paths, addresses.
+
+A plain word is hidden after `NAME=` in capitals and after `--name=`, where it can only be a value (`DB_PASSWORD=correcthorse`). Elsewhere it stays, because it is usually prose or a type (`password: string`), so `password: correcthorse` is shown. Add a custom pattern if you need it hidden.
 
 All presets are on by default for new configs (`aigate init`). A config
 from an older aigate keeps its list; `aigate doctor` names the formats it
-misses and `aigate init --upgrade` adds them (your other rules stay).
+misses and `aigate init --upgrade` adds them (your other rules stay). aigate
+never changes a config on its own. The upgrade also removes the
+`(?:api_?key|secret|password|…)` pattern that versions up to 1.3 wrote into
+every config, if you never edited it: `secret_value` takes its place, keeps
+the name visible and no longer hides code such as `token = getToken()`.
+Unlike the old pattern it shows plain words after `password:` (see above).
+
+Update aigate first wherever the same config is used: version 1.3 and older
+don't know the new names, and a preset name aigate doesn't know turns masking
+off for the whole session (with a warning when it starts).
+
 Lines are pre-checked for each preset's prefix, so more presets cost almost
-nothing (~15 MB/s through all 13 on a laptop; agents print KB/s).
+nothing (over 80 MB/s of typical output through all 16 on a laptop; agents print KB/s).
 
 Enable presets in your config:
 
@@ -396,8 +416,8 @@ mask_stdout:
     # Show first 8 chars, mask the rest (e.g. "token-AB***")
     - regex: "token-[a-zA-Z0-9]{16}"
       show_prefix: 8
-    # Case-insensitive match (catches PASSWORD=, password=, Password=)
-    - regex: "(?:password|secret|token)\\s*[=:]\\s*\\S+"
+    # Case-insensitive match (catches TICKET=, ticket=, Ticket=)
+    - regex: "ticket\\s*[=:]\\s*\\S+"
       show_prefix: 0
       case_insensitive: true
 ```
@@ -412,7 +432,7 @@ mask_stdout:
 
 `show_prefix: N` preserves the first N bytes so you can identify which secret was present without exposing the value.
 
-> **Note:** Masking is line-buffered. Secrets spanning chunk boundaries on the same line are still caught. Binary output streams should not use `mask_stdout`.
+> **Note:** Masking holds back the last three words of an unfinished line for up to 25 ms, so a secret that arrives in pieces is still caught, also with colour codes inside it. It is missed when the program pauses before enough of it is there to recognize, when it wraps over two lines, or when a full-screen program redraws only a part of it. Binary output streams should not use `mask_stdout`.
 
 ### Filesystem Scope (allowed_paths)
 

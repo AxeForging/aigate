@@ -63,7 +63,7 @@ flowchart LR
 | **Sandbox** | Files outside the working dir and allowed paths are invisible; deny rules for secrets (`.env`, `~/.ssh`, `*.pem` …) and commands (`curl`, `ssh` …); egress limited to an allow-list; host agent/keyring sockets hidden. |
 | **Identities** | One per account (work, personal, clients): its own Claude Code + GitHub CLI login, git author and ssh key. A session can't see the others. |
 | **Judge** *(optional)* | Local rules in microseconds, then Cloudflare Clef / Jev models when rules have no opinion. Can only deny or ask; credentials and audit stay outside the sandbox. |
-| **Masking + audit** | Secrets (Anthropic, OpenAI, GitHub, Cloudflare, AWS, Stripe …) redacted from output; every block, verdict and override recorded and shown in `aigate serve`. |
+| **Masking + audit** | Secrets (Anthropic, OpenAI, GitHub, Cloudflare, AWS, Stripe …, JWTs, passwords in URLs, values after `--api-key` or `PASSWORD=`) redacted from printed output (not from what the agent reads or sends to its model); every block, verdict and override recorded and shown in `aigate serve`. |
 
 ## Common commands
 

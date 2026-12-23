@@ -50,24 +50,29 @@ func (a *InitAction) Execute(c *cli.Context) error {
 }
 
 // upgrade adds what newer aigate versions protect by default (today: mask
-// presets) without touching the user's own rules. A no-op leaves the file
+// presets, in place of the pattern older versions wrote) without touching the user's own rules. A no-op leaves the file
 // untouched.
 func (a *InitAction) upgrade() error {
 	cfg, err := a.configSvc.LoadGlobal()
 	if err != nil {
 		return fmt.Errorf("no config to upgrade yet; create one with: aigate init")
 	}
-	missing := a.configSvc.MissingDefaultPresets(cfg)
-	if len(missing) == 0 {
+	added, replaced := a.configSvc.UpgradeMasking(cfg)
+	if len(added) == 0 && !replaced {
 		fmt.Println("Config already up to date: every built-in secret format is masked.")
 		return nil
 	}
-	cfg.MaskStdout.Presets = append(cfg.MaskStdout.Presets, missing...)
 	if err := a.configSvc.SaveGlobal(cfg); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 	path, _ := a.configSvc.GlobalConfigPath()
-	fmt.Printf("Added %d secret formats to output masking: %s\n", len(missing), strings.Join(missing, ", "))
+	if len(added) > 0 {
+		fmt.Printf("Added %d secret formats to output masking: %s\n", len(added), strings.Join(added, ", "))
+	}
+	if replaced {
+		fmt.Println("Removed the name=value pattern older versions wrote; secret_value does its job, keeps the name visible")
+		fmt.Println("  and leaves code such as token = getToken() alone.")
+	}
 	fmt.Printf("  Config: %s (your other rules are unchanged)\n", services.TildePath(path))
 	return nil
 }

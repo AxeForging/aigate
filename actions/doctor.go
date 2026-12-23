@@ -108,6 +108,9 @@ func (a *DoctorAction) setupChecks(cfg *domain.Config, err error) []services.Che
 	if missing := a.configSvc.MissingDefaultPresets(cfg); len(missing) > 0 {
 		masks.Status, masks.Fix = services.StatusWarn, "aigate init --upgrade"
 		masks.Detail = "newer secret formats not masked yet: " + strings.Join(missing, ", ")
+	} else if a.configSvc.HasOldNamePattern(cfg) {
+		masks.Status, masks.Fix = services.StatusNote, "aigate init --upgrade"
+		masks.Detail += "; an old pattern also hides code such as token = getToken()"
 	}
 	if runtime.GOOS == "windows" { // no OS accounts there; what setup does is its own check (stat-roots)
 		return []services.Check{conf, masks}

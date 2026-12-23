@@ -225,15 +225,9 @@ func (s *ConfigService) InitDefaultConfig() *domain.Config {
 				"google",
 				"npm",
 				"huggingface",
-			},
-			Patterns: []domain.MaskPattern{
-				{
-					// Catch generic key=value / key: value assignments for common secret names
-					// e.g. "API_KEY=abc123", "secret: mysecret", "password=hunter2"
-					Regex:           `(?:api_?key|secret|password|passwd|token|credential)\s*[=:]\s*\S+`,
-					ShowPrefix:      0,
-					CaseInsensitive: true,
-				},
+				"jwt",
+				"url_password",
+				"secret_value",
 			},
 		},
 	}
@@ -280,4 +274,28 @@ func (s *ConfigService) MissingDefaultPresets(cfg *domain.Config) []string {
 		}
 	}
 	return missing
+}
+
+// oldNamePattern is the catch-all aigate up to 1.3 wrote into every config,
+// before the secret_value preset. It hides the name along with the value and
+// also hits code such as token = getToken().
+var oldNamePattern = domain.MaskPattern{
+	Regex:           `(?:api_?key|secret|password|passwd|token|credential)\s*[=:]\s*\S+`,
+	CaseInsensitive: true,
+}
+
+// HasOldNamePattern reports whether cfg still carries aigate's own old
+// catch-all, letter for letter. A pattern someone edited is theirs.
+func (s *ConfigService) HasOldNamePattern(cfg *domain.Config) bool {
+	return slices.Contains(cfg.MaskStdout.Patterns, oldNamePattern)
+}
+
+// UpgradeMasking enables the default presets cfg misses and drops the old
+// catch-all, which secret_value replaces. It reports what it changed.
+func (s *ConfigService) UpgradeMasking(cfg *domain.Config) (added []string, replaced bool) {
+	added = s.MissingDefaultPresets(cfg)
+	cfg.MaskStdout.Presets = append(cfg.MaskStdout.Presets, added...)
+	replaced = s.HasOldNamePattern(cfg)
+	cfg.MaskStdout.Patterns = slices.DeleteFunc(cfg.MaskStdout.Patterns, func(p domain.MaskPattern) bool { return p == oldNamePattern })
+	return added, replaced
 }

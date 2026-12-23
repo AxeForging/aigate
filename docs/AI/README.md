@@ -44,6 +44,8 @@ services/        Core business logic
   rule_service.go             Rule CRUD (add/remove/list deny rules)
   runner_service.go           Sandboxed process launcher
   masker.go                   MaskingWriter + builtin mask_stdout presets
+  masker_values.go            Presets that judge the value: url_password, secret_value
+  masker_view.go              The line without colour codes, which presets match on
   audit_service.go            Append/read ~/.aigate/audit.jsonl; AuditWriter wraps run output
 
 internal/web/    Local dashboard (aigate serve)

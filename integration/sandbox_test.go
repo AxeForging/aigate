@@ -361,6 +361,84 @@ func TestSandbox_MaskStdout_PromptWithoutNewline(t *testing.T) {
 	if _, err := c.ExpectString("got ok"); err != nil {
 		t.Fatalf("command did not continue after input: %v", err)
 	}
+	if err := cmd.Wait(); err != nil { // killing it early would leave its slirp4netns running
+		t.Errorf("run: %v", err)
+	}
+}
+
+// TestSandbox_MaskStdout_DefaultConfig: with the config `aigate init` writes,
+// tokens, named values and passwords in addresses are hidden in what a command
+// prints on a pipe and on a terminal, split writes included, and lookalikes
+// come through untouched.
+func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping sandbox integration test in short mode")
+	}
+	skipWithoutSandbox(t)
+	bin := buildBinary(t)
+	home := t.TempDir()
+	env := append(os.Environ(), "HOME="+home)
+	initCmd := exec.Command(bin, "init")
+	initCmd.Env = env
+	if out, err := initCmd.CombinedOutput(); err != nil {
+		t.Fatalf("init: %v\n%s", err, out)
+	}
+
+	jwt := "ey" + "J" + strings.Repeat("hbGciOi1", 4) + ".ey" + "J" + strings.Repeat("zdWIiOi2", 700) + "." + strings.Repeat("s1Gn", 8) // over 4096 bytes
+	val, pw := "q7Zp"+"4Lw9Tx2K"+"m8Vb3Nd6", "hunt"+"er2pw"
+	in := []string{
+		"jwt " + jwt + " end", "tool --api-key " + val + " run", "API_KEY=" + val, `{"password": "` + pw + `"}`,
+		"postgres://user:" + pw + "@host/db", "redis://:" + pw + "@cache:6379", "TOKEN=\x1b[32m" + val[:9] + "\x1b[1m" + val[9:] + "\x1b[0m ok",
+		"--token-limit 4096", "API_KEY=$API_KEY", "token = getToken()", "git@github.com:org/repo", "http://localhost:3000/@fs/a@b",
+	}
+	want := []string{
+		"jwt eyJ*** end", "tool --api-key *** run", "API_KEY=***", `{"password": "***"}`,
+		"postgres://user:***@host/db", "redis://:***@cache:6379", "TOKEN=\x1b[32m***\x1b[1m\x1b[0m ok",
+		"--token-limit 4096", "API_KEY=$API_KEY", "token = getToken()", "git@github.com:org/repo", "http://localhost:3000/@fs/a@b",
+	}
+	work := t.TempDir()
+	if err := os.WriteFile(filepath.Join(work, "in.txt"), []byte(strings.Join(in, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, block := range []string{"7", "1000", "8192"} { // dd writes in blocks of this size
+		cmd := exec.Command(bin, "run", "--", "/bin/dd", "if=in.txt", "bs="+block, "status=none")
+		cmd.Dir, cmd.Env = work, env
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("run: %v\n%s", err, out)
+		}
+		if got := string(out); got != strings.Join(want, "\n")+"\n" {
+			t.Errorf("blocks of %s, got:\n%.3000q", block, got)
+		}
+	}
+
+	c, err := expect.NewConsole(expect.WithDefaultTimeout(10 * time.Second))
+	if err != nil {
+		t.Fatalf("expect.NewConsole: %v", err)
+	}
+	defer c.Close() //nolint:errcheck
+	cmd := exec.Command(bin, "run", "--", "/bin/sh", "-c", `cat in.txt; printf 'password: '; read x; echo "got $x"`)
+	cmd.Dir, cmd.Env = work, env
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = c.Tty(), c.Tty(), c.Tty()
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer cmd.Process.Kill() //nolint:errcheck
+	seen, err := c.ExpectString("a@b\r\npassword: ")
+	if err != nil {
+		t.Fatalf("prompt not shown: %v\nseen: %.3000q", err, seen)
+	}
+	if !strings.Contains(seen, strings.Join(want, "\r\n")) {
+		t.Errorf("terminal shows:\n%.3000q", seen)
+	}
+	sendLine(t, c, "ok")
+	if _, err := c.ExpectString("got ok"); err != nil {
+		t.Fatalf("command did not continue after input: %v", err)
+	}
+	if err := cmd.Wait(); err != nil { // killing it early would leave its slirp4netns running
+		t.Errorf("run: %v", err)
+	}
 }
 
 // TestSandbox_DenyExecSubcommand verifies that subcommand-level deny rules
