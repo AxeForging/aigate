@@ -72,8 +72,10 @@ var (
 	passwordNames = []string{"password", "passwd", "passphrase"}
 	// Whole words only: PWD and "pass:" are not passwords.
 	shortPasswordNames = []string{"_pass", "-pass", "_pwd", "-pwd"}
-	secretNames        = []string{"token", "secret", "credential", "credentials", "secretkeybase", "apikey", "accesskey", "secretkey",
-		"privatekey", "authkey", "accountkey", "signingkey", "encryptionkey", "masterkey", "rolekey"}
+	secretNames        = []string{
+		"token", "secret", "credential", "credentials", "secretkeybase", "apikey", "accesskey", "secretkey",
+		"privatekey", "authkey", "accountkey", "signingkey", "encryptionkey", "masterkey", "rolekey",
+	}
 	// Page markers and model settings, not secrets.
 	harmlessNames = []string{"nexttoken", "pagetoken", "continuationtoken", "synctoken", "maxtoken"}
 )
