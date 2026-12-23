@@ -3,10 +3,11 @@
 package services
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -337,7 +338,7 @@ func TestResolveAllowedIPs(t *testing.T) {
 }
 
 // testStage is a staged aigate binary for script-building tests.
-var testStage = sandboxExecStage{src: "/opt/aigate", dir: "/tmp/aigate-exec-test", alive: 20}
+var testStage = sandboxExecStage{src: "/opt/aigate", alive: 20}
 
 func TestBuildNetFilterScript(t *testing.T) {
 	profile := domain.SandboxProfile{
@@ -431,7 +432,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 
 	t.Run("contains target command", func(t *testing.T) {
 		script := netFilterScript(nil, false, profile, testStage, "mycommand", []string{"--flag", "value"})
-		if !strings.Contains(script, "exec /tmp/aigate-exec-test/aigate __sandbox-exec --alive 20 --stage /tmp/aigate-exec-test --hide \"/nonexistent/path/for/test\" -- mycommand --flag value") {
+		if !strings.Contains(script, "exec /dev/shm/.aigate/aigate __sandbox-exec --alive 20 --hide \"/nonexistent/path/for/test\" -- mycommand --flag value") {
 			t.Errorf("script should exec the command through the capability drop, got:\n%s", script)
 		}
 	})
@@ -441,7 +442,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 		// the cd, relative paths would skip deny_read and scope.
 		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
 		cd := strings.LastIndex(script, "cd /tmp ||")
-		exec := strings.LastIndex(script, "exec /tmp/aigate-exec-test")
+		exec := strings.LastIndex(script, "exec /dev/shm/.aigate/aigate")
 		if cd == -1 || exec == -1 || cd > exec {
 			t.Errorf("script should cd into the workdir right before exec, got:\n%s", script)
 		}
@@ -449,7 +450,7 @@ func TestBuildNetFilterScript(t *testing.T) {
 
 	t.Run("binds the aigate binary read-only before anything hides it", func(t *testing.T) {
 		script := netFilterScript(nil, false, profile, testStage, "echo", nil)
-		bind := strings.Index(script, "mount --bind /opt/aigate /tmp/aigate-exec-test/aigate && mount -o remount,bind,ro /tmp/aigate-exec-test/aigate")
+		bind := strings.Index(script, "mount --bind \"/opt/aigate\" /dev/shm/.aigate/aigate &&\nmount -o remount,bind,ro /dev/shm/.aigate/aigate")
 		if bind == -1 || bind > strings.Index(script, "aigate-policy") {
 			t.Errorf("script should bind the binary read-only first, got:\n%s", script)
 		}
@@ -531,11 +532,14 @@ func TestRunSandboxedDispatch(t *testing.T) {
 func TestBuildOrchestrationScript(t *testing.T) {
 	inner := "echo hello world\n"
 
-	t.Run("embeds inner script via base64", func(t *testing.T) {
-		script := buildOrchestrationScript(inner, false, 20)
-		encoded := base64.StdEncoding.EncodeToString([]byte("rm -f \"$0\"\n" + inner))
-		if !strings.Contains(script, encoded) {
-			t.Error("orchestration script should contain base64-encoded inner script")
+	t.Run("passes the inner script on unchanged", func(t *testing.T) {
+		const odd = "echo 'it'\\''s' \"$1\" \\\\ # %s\n"
+		script := buildOrchestrationScript(odd, false, 20)
+		_, script, _ = strings.Cut(script, "unshare --net --mount --pid --fork -- ")
+		script, _, _ = strings.Cut(script, " <&3 &\n")
+		out, err := exec.Command("sh", "-c", "sh() { printf %s \"$2\"; }; "+script).Output()
+		if err != nil || string(out) != odd {
+			t.Errorf("got %q (%v), want %q, from:\n%s", out, err, odd, script)
 		}
 	})
 
@@ -643,6 +647,58 @@ func netFilterScript(hosts []string, ipv6 bool, profile domain.SandboxProfile, s
 	})
 }
 
+// The person's other sessions see /tmp and the temp folder too. The policy is
+// there to be read; nothing the setup relies on is.
+func TestSetupScript_UsesNothingInTheTempFolder(t *testing.T) {
+	home, tmp := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", tmp)
+	if err := os.Mkdir(filepath.Join(home, ".cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	profile := domain.SandboxProfile{WorkDir: "/srv", Config: domain.Config{
+		AllowNet: []string{"example.com"}, AllowedPaths: []string{"~/.cache"}, DenyExec: []string{"sh zzz", "ls"},
+	}}
+	stage, cleanup, err := stageSandboxExec(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	vals := &scriptArgs{}
+	script := buildOrchestrationScript(buildNetFilterScript(profile.Config.AllowNet, true, profile, stage, "true", nil, vals), true, stage.alive)
+	script = strings.ReplaceAll(script, "/tmp/.aigate-policy", "")
+	for _, dir := range userRuntimeDirs() { // hidden
+		script = strings.ReplaceAll(script, dir, "")
+	}
+	if strings.Contains(script, "/tmp") || strings.Contains(script, "mktemp") {
+		t.Errorf("uses the temp folder:\n%s", script)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) > 0 {
+		t.Errorf("files in the temp folder: %v", left)
+	}
+}
+
+// Without bwrap a session has its own shared memory, so it can't work in all of
+// it: what it wrote there would be gone with it. Folders in there are fine.
+func TestStage_RefusesAllOfSharedMemory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	for _, c := range []struct {
+		name, workDir, allowed string
+		refused                bool
+	}{
+		{"working directory", "/dev/shm", "/srv", true},
+		{"allowed folder", "/srv", "/dev/shm/", true},
+		{"written differently", "/srv", "/dev/../dev/shm", true},
+		{"neither", "/srv", "/dev/shm/no-such-folder", false},
+	} {
+		_, cleanup, err := stageSandboxExec(domain.SandboxProfile{WorkDir: c.workDir, Config: domain.Config{AllowedPaths: []string{c.allowed}}})
+		cleanup()
+		if (err != nil) != c.refused || c.refused && !strings.Contains(err.Error(), "/dev/shm") {
+			t.Errorf("%s: got %v, want refused %v", c.name, err, c.refused)
+		}
+	}
+}
+
 // Whatever a config holds is data for the setup script, never part of it.
 func TestSetupScript_KeepsConfigValuesOutOfItsText(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
@@ -719,7 +775,7 @@ func TestRunUnshare_MountMakeRprivate(t *testing.T) {
 		t.Error("mount --make-rprivate should be the first command in the script")
 	}
 	// Verify exec is used before the command
-	if !regexp.MustCompile(`__sandbox-exec --alive \d+ --stage \S+ -- echo hello`).MatchString(shellCmd) {
+	if !regexp.MustCompile(`__sandbox-exec --alive \d+ -- echo hello`).MatchString(shellCmd) {
 		t.Error("runUnshare should exec the target command through the capability drop")
 	}
 }
@@ -786,9 +842,14 @@ func TestSandboxEnv_InEveryMode(t *testing.T) {
 		if err := run(profile, "echo", nil, os.Stdout, os.Stderr); err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		env := strings.Join(mock.lastCall().Env, "\n")
-		if strings.Contains(env, "canary") || !strings.Contains(env, "MY_TOKEN=kept") {
-			t.Errorf("%s was started with:\n%s", name, env)
+		env := mock.lastCall().Env
+		if !slices.Contains(env, "MY_TOKEN=kept") {
+			t.Errorf("%s was started without MY_TOKEN", name)
+		}
+		for _, entry := range env {
+			if taken, value, _ := strings.Cut(entry, "="); value == "canary" {
+				t.Errorf("%s was started with %s", name, taken) // never a value
+			}
 		}
 	}
 }

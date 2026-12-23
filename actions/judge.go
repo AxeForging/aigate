@@ -66,8 +66,10 @@ func (a *JudgeAction) Hook(c *cli.Context) error {
 	if id, err := services.NewIdentityService().Resolve(cfg, "", in.Cwd); err == nil {
 		profile.Identity = id
 	}
-	broker := &services.JudgeBroker{Chain: services.BuildJudgeChain(settings), Profile: profile,
-		Audit: services.NewAuditService(a.configSvc), AllowOnce: allowOnceStore(a.configSvc), Warn: a.stderr}
+	broker := &services.JudgeBroker{
+		Chain: services.BuildJudgeChain(settings), Profile: profile,
+		Audit: services.NewAuditService(a.configSvc), AllowOnce: allowOnceStore(a.configSvc), Warn: a.stderr,
+	}
 	a.emit(broker.Handle(raw))
 	return nil
 }
@@ -113,28 +115,30 @@ func startJudgeBroker(configSvc *services.ConfigService, global *domain.Config, 
 	if !settings.Enabled || slices.Equal(settings.Chain, []string{services.JudgeOff}) {
 		return noop, nil
 	}
-	dir, err := os.MkdirTemp("", "aigate-judge-")
+	dir, err := services.SocketDir("aigate-judge-")
 	if err != nil {
-		return noop, fmt.Errorf("judge: %w", err)
+		return noop, fmt.Errorf("judge: %w, or run this session without the judge (--judge off)", err)
 	}
-	sock := filepath.Join(dir, "judge.sock")
+	const sock = "judge.sock"
 	chain := services.BuildJudgeChain(settings)
-	broker := &services.JudgeBroker{Chain: chain,
+	broker := &services.JudgeBroker{
+		Chain: chain,
 		Audit: services.NewAuditService(configSvc), Profile: *profile, AllowOnce: allowOnceStore(configSvc),
-		Warn: os.Stderr, WarnOnce: true}
-	stopServe, err := services.ServeJudgeBroker(sock, broker)
+		Warn: os.Stderr, WarnOnce: true,
+	}
+	stopServe, err := services.ServeJudgeBroker(dir.Socket(sock), broker)
 	if err != nil {
-		_ = os.RemoveAll(dir)
+		dir.Remove()
 		return noop, err
 	}
-	profile.JudgeSocket = sock
+	profile.JudgeSocket = filepath.Join(dir.Path, sock)
 	fmt.Fprintf(os.Stderr, "[aigate] judge: on (%s)\n", strings.Join(settings.Chain, " → "))
 	if len(chain.Skipped) > 0 {
 		fmt.Fprintf(os.Stderr, "[aigate] judge: skipped %s — local rules still run\n", strings.Join(chain.Skipped, "; "))
 	}
 	return func() {
 		stopServe()
-		_ = os.RemoveAll(dir)
+		dir.Remove()
 	}, nil
 }
 

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/AxeForging/aigate/domain"
 )
@@ -18,6 +19,29 @@ func configDirs() []string {
 	}
 	dir := filepath.Join(home, globalConfigDir)
 	return appendUnique([]string{dir}, []string{CanonicalPath(dir)})
+}
+
+// runDir is the folder, in ~/.aigate and so hidden from every session, for the
+// files aigate sets a Linux session up with. In the temp folder another session
+// may see them. "" where it can't be used.
+func runDir() string {
+	home, err := os.UserHomeDir()
+	if err != nil || runtime.GOOS != "linux" {
+		return ""
+	}
+	dir := filepath.Join(home, globalConfigDir, "run")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return ""
+	}
+	// Left behind by an aigate that was killed. A session that still runs has
+	// its own hold on them.
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if info, err := e.Info(); err == nil && time.Since(info.ModTime()) > 24*time.Hour {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+	return dir
 }
 
 // ConfigDirRefusal says why a session must not start when ~/.aigate, or the

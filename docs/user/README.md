@@ -34,7 +34,7 @@ sudo apt install bubblewrap
 sudo pacman -S bubblewrap
 ```
 
-Without `bwrap`, aigate falls back to `unshare`-based namespaces. Your files and commands are protected there too, but sessions that run at the same time are not shielded from each other. Install `bwrap` if you run more than one.
+Without `bwrap`, aigate falls back to `unshare`-based namespaces. Your files and commands are protected there too. One difference: a session shares `/tmp` with your other programs and sessions, and with `bwrap` it has its own.
 
 ### Install slirp4netns (recommended; required for `allow_net`, Linux)
 
@@ -65,22 +65,30 @@ Shows which tools are available and the isolation mode that will be used.
 
 ## Install
 
-### Linux/macOS (AMD64)
+### Linux (x86-64)
 ```sh
 curl -L https://github.com/AxeForging/aigate/releases/latest/download/aigate-linux-amd64.tar.gz | tar xz
-chmod +x aigate-linux-amd64
 sudo mv aigate-linux-amd64 /usr/local/bin/aigate
 ```
 
-### Linux/macOS (ARM64 / Apple Silicon)
+### Linux (ARM64)
 ```sh
-# Linux
 curl -L https://github.com/AxeForging/aigate/releases/latest/download/aigate-linux-arm64.tar.gz | tar xz
 sudo mv aigate-linux-arm64 /usr/local/bin/aigate
+```
 
-# macOS
+### macOS (Apple Silicon)
+```sh
 curl -L https://github.com/AxeForging/aigate/releases/latest/download/aigate-darwin-arm64.tar.gz | tar xz
+sudo mkdir -p /usr/local/bin
 sudo mv aigate-darwin-arm64 /usr/local/bin/aigate
+```
+
+### macOS (Intel)
+```sh
+curl -L https://github.com/AxeForging/aigate/releases/latest/download/aigate-darwin-amd64.tar.gz | tar xz
+sudo mkdir -p /usr/local/bin
+sudo mv aigate-darwin-amd64 /usr/local/bin/aigate
 ```
 
 ### From Source (Go 1.26+)
@@ -841,7 +849,11 @@ When `bwrap` is installed (recommended):
 
 Without `bwrap`, aigate falls back to `unshare --user --map-root-user` + shell scripts for the same effects. The last setup step is aigate itself: it hides what `deny_read` and `deny_exec` name, drops every capability and starts the command. A rule that can't be applied stops the run.
 
-A session ends with aigate, however aigate ends: the command, what it started and `slirp4netns`. One exception, without `bwrap` and with piped input: when you stop aigate with Ctrl+Z and then kill it with `kill -9`, the stopped programs stay until you end them.
+**Several sessions at once:** what a session is set up with (its rules, the programs that stand in for denied ones, the way to its judge) is out of reach of the others, with and without `bwrap`. Each has its own `/dev/shm`; a working directory or allowed folder in there stays available. A system without `/dev/shm` needs `bwrap`, and so does all of `/dev/shm` as working directory or allowed folder; without it the session doesn't start and says so. Sessions still share the folders you give to both, and without `bwrap` also `/tmp`, where a session can change another one's copy of the policy summary (`/tmp/.aigate-policy`). That file is information only.
+
+aigate keeps its files for running sessions in `~/.aigate/run` and clears old ones up by itself. If `~/.aigate` is in your dotfiles repo, ignore `run/` there, and keep it a real folder: if you make it a link, the files end up where it points, and a session that can write there can reach its own. Where aigate can't write to that folder, a session with the judge or `--port` doesn't start and says so; any other session keeps its files in the temp folder, which sessions without `bwrap` share. Make `~/.aigate` writable if you run several.
+
+A session ends with aigate, however aigate ends: the command, what it started and `slirp4netns`.
 
 ```mermaid
 flowchart TB
@@ -855,6 +867,12 @@ flowchart TB
         mounts --> proc
     end
 ```
+
+### Several sessions at once (macOS)
+
+On a Mac, sessions that run at the same time are not kept apart from each other yet.
+
+A very long temp folder path (`TMPDIR`) can stop a session with the judge there. The normal one is fine.
 
 ### Variables a session gets
 
@@ -889,7 +907,7 @@ On Linux a session can't read the variables of programs outside it. Without `bwr
 
 1. **Pre-sandbox check**: Before entering the sandbox, aigate checks the command (and subcommands like `kubectl delete`) against the deny list and refuses to launch blocked commands.
 2. **Kernel-level enforcement inside the sandbox**:
-   - **Linux**: Full command blocks use `mount --bind` to overlay denied binaries with a deny script. Subcommand blocks (`kubectl delete`, `git push --force`) use wrapper scripts that check the first arguments before forwarding to the original binary.
+   - **Linux**: Full command blocks use `mount --bind` to overlay denied binaries with a deny script. Subcommand blocks (`kubectl delete`, `git push --force`) use wrapper scripts that check the first arguments before forwarding to the original binary. A rule for a program that isn't installed is skipped without a word; if a rule seems to do nothing, `aigate run --verbose` shows a misspelled name.
    - **macOS**: Full command blocks use Seatbelt `(deny process-exec)` rules enforced by Sandbox.kext. Subcommand blocks rely on the pre-sandbox check.
 
 Rules for the same program count together, whether they name it by name, by path or through a link. If one denies it as a whole, it stays denied.
@@ -955,3 +973,4 @@ Install `bubblewrap` for stronger isolation (see [Prerequisites](#prerequisites)
 |------|---------|
 | 0 | Success |
 | 1 | Error (invalid args, missing config, blocked command, etc.) |
+| 128 + n | Signal n ended the command, or aigate itself while input was redirected: 130 for Ctrl+C, 143 for `kill` |

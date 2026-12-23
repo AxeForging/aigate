@@ -46,10 +46,11 @@ judge:
 		kept := []string{"LANG=C.UTF-8", "XDG_DATA_HOME=" + home + "/data", "GIT_PAGER=cat", "MY_TOKEN=kept-value", "EMPTY=", "LINES_OF=a\nb"}
 		env = append(env, kept...)
 
-		// The value is put together here, or the search would find itself.
+		// The value is put together here, or the search would find itself. Only
+		// names are shown.
 		const script = `PATH=$PATH:/usr/bin:/bin; c=taken-can; c="${c}ary"
-for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline /proc/[0-9]*/task/*/environ; do tr '\0' '\n' 2>/dev/null <"$f" | grep "$c" | sed "s|^|FOUND $f |"; done 2>/dev/null
-env | grep "$c"; echo "who=$AIGATE_IDENTITY git=$GIT_AUTHOR_NAME"
+for f in /proc/[0-9]*/environ /proc/[0-9]*/cmdline /proc/[0-9]*/task/*/environ; do tr '\0' '\n' 2>/dev/null <"$f" | grep "$c" | sed "s|=.*||; s|^|FOUND $f |"; done 2>/dev/null
+env | grep "$c" | sed 's/=.*//; s/^/FOUND env /'; echo "who=$AIGATE_IDENTITY git=$GIT_AUTHOR_NAME"
 for v in EMPTY GIT_PAGER LANG LINES_OF MY_TOKEN XDG_DATA_HOME; do eval "echo \"[$v=\${$v-missing}]\""; done
 echo DONE`
 		out, err := runSandboxedCmd(t, bin, env, work, "/bin/sh", "-c", script)
@@ -57,7 +58,7 @@ echo DONE`
 			t.Fatalf("run: %v\n%s", err, out)
 		}
 		mustContain(t, out, "DONE", "git=Test Work")
-		if strings.Contains(out, "taken-canary") {
+		if strings.Contains(out, "FOUND ") {
 			t.Errorf("still there:\n%s", out)
 		}
 		for _, v := range kept {

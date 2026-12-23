@@ -127,13 +127,12 @@ func openSandboxNet(pid int) (*sandboxNet, error) {
 		return nil, fmt.Errorf("find the sandbox network's owner: %w", err)
 	}
 	userns := os.NewFile(uintptr(fd), "userns")
-	lock, err := os.CreateTemp("", "aigate-xtables-*.lock")
+	lock, err := writeTmpFile("aigate-xtables-*.lock", "")
 	if err != nil {
 		_ = userns.Close()
 		return nil, err
 	}
-	_ = lock.Close()
-	return &sandboxNet{pid: pid, userns: userns, lock: lock.Name()}, nil
+	return &sandboxNet{pid: pid, userns: userns, lock: lock}, nil
 }
 
 func (n *sandboxNet) Close() {

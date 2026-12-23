@@ -84,8 +84,8 @@ func TestExecRules_OriginalsStayWhereTheyAre(t *testing.T) {
 			before[f] = readFile(t, filepath.Join(home, f))
 		}
 		out, err := runCommand(t, bin, env, work, "sh", "-c",
-			`cat /tmp/.aigate-orig-* /tmp/aigate-exec-*/* 2>/dev/null | grep -a '^echo canary'
-for f in /tmp/.aigate-orig-* /tmp/aigate-exec-*/orig*; do echo changed >>"$f"; done 2>/dev/null
+			`cat /tmp/.aigate-orig-* /dev/shm/.aigate/* 2>/dev/null | grep -a '^echo canary'
+for f in /tmp/.aigate-orig-* /dev/shm/.aigate/orig*; do echo changed >>"$f"; done 2>/dev/null
 ./seen yes; ./seen zzz; echo MARKER_DONE`)
 		if err != nil {
 			t.Fatalf("run: %v\n%s", err, out)
@@ -171,5 +171,19 @@ func TestDenyRead_RefusedWhenItCannotApply(t *testing.T) {
 		if err == nil || strings.Contains(out, "STARTED") {
 			t.Errorf("the session ran (%v):\n%s", err, out)
 		}
+	})
+}
+
+// A rule about a program that isn't installed, as in the default config, has
+// nothing to deny. That is no reason for a warning on every run.
+func TestExecRules_ProgramNotInstalled(t *testing.T) {
+	fileModes(t, func(t *testing.T, bin string, env []string, work string) {
+		execRulesConfig(t, filepath.Dir(work), `"no-such-program delete", no-such-program-2`, "")
+		out, err := runCommand(t, bin, env, work, "sh", "-c", "echo MARKER_DONE")
+		if err != nil {
+			t.Fatalf("run: %v\n%s", err, out)
+		}
+		mustContain(t, out, "MARKER_DONE")
+		refuteLeak(t, out, "WARN", "skipping")
 	})
 }

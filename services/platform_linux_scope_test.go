@@ -194,12 +194,12 @@ func TestBuildScopeOverrides_HidesHomeAndRebinds(t *testing.T) {
 	script := filled(profile, buildScopeOverrides)
 
 	for _, want := range []string{
-		"mktemp -d /tmp/.aigate-scope-",
+		"mkdir /dev/shm/.aigate/home",
 		"mount --rbind \"" + tmpHome + "\"",
 		"mount -t tmpfs tmpfs \"" + tmpHome + "\"",
-		"\"$_scope_stage\"/\"project\" \"" + tmpHome + "/project\"",
-		"\"$_scope_stage\"/\".cache\" \"" + tmpHome + "/.cache\"",
-		"umount -l \"$_scope_stage\"",
+		"/dev/shm/.aigate/home/\"project\" \"" + tmpHome + "/project\"",
+		"/dev/shm/.aigate/home/\".cache\" \"" + tmpHome + "/.cache\"",
+		"umount -l /dev/shm/.aigate/home || {",
 		"exit 125", // fail-closed when the hide cannot be established
 	} {
 		if !strings.Contains(script, want) {
@@ -228,7 +228,7 @@ func TestBuildScopeOverrides_OutsideHomePathIgnored(t *testing.T) {
 	script := filled(profile, buildScopeOverrides)
 	// The breadcrumb README may mention the path; only an actual bind-mount
 	// of it would be wrong (outside-home paths need no rebind in fallback mode).
-	if strings.Contains(script, "mount --bind \"$_scope_stage//opt") || strings.Contains(script, "mkdir -p \"/opt") {
+	if strings.Contains(script, "mount --bind /dev/shm/.aigate/home/\"/opt") || strings.Contains(script, "mkdir -p \"/opt") {
 		t.Errorf("paths outside home need no rebind in fallback mode, got:\n%s", script)
 	}
 }

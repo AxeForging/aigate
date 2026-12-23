@@ -44,7 +44,7 @@ func checkFallbackIdentity(profile domain.SandboxProfile) error {
 // buildIdentityOverrides is the unshare-fallback equivalent of the env part
 // of bwrapIdentityArgs.
 func buildIdentityOverrides(profile domain.SandboxProfile) string {
-	set, unset := sessionEnv(profile, profile.JudgeSocket) // /tmp is shared in the fallback
+	set, unset := sessionEnv(profile, stageJudge)
 	if len(set) == 0 && len(unset) == 0 {
 		return ""
 	}

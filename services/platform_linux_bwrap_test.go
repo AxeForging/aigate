@@ -943,3 +943,20 @@ func TestFirewallSetupBlock_NamesTheFix(t *testing.T) {
 		t.Errorf("unknown cause should point at doctor, got: %s", got)
 	}
 }
+
+// Files for a session are where no other one sees them, or, without a home
+// aigate can write to, in the temp folder: sessions still start.
+func TestWriteTmpFile_Place(t *testing.T) {
+	home, tmp := t.TempDir(), t.TempDir()
+	noHome := filepath.Join(tmp, "a file")
+	if err := os.WriteFile(noHome, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	for h, want := range map[string]string{home: filepath.Join(home, ".aigate", "run"), noHome: tmp} {
+		t.Setenv("HOME", h)
+		if path, err := writeTmpFile("aigate-x-*", "x"); err != nil || filepath.Dir(path) != want {
+			t.Errorf("HOME=%s: %q, %v, want one in %s", h, path, err, want)
+		}
+	}
+}
