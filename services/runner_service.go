@@ -81,15 +81,12 @@ func (s *RunnerService) Run(profile domain.SandboxProfile, cmd string, args []st
 }
 
 // buildOutputWriters returns (stdout, stderr) writers with masking applied when
-// mask_stdout is configured. Falls back to os.Stdout/os.Stderr on error or when
-// no masking rules are defined.
+// mask_stdout is configured, and os.Stdout/os.Stderr when it is not. Entries
+// that can't be used are skipped; `aigate run` has said so by then.
 func buildOutputWriters(cfg domain.MaskStdout) (io.Writer, io.Writer) {
+	cfg, _ = UsableMasking(cfg)
 	outMasker, err := NewMaskingWriter(os.Stdout, cfg)
-	if err != nil {
-		helpers.Log.Warn().Err(err).Msg("mask_stdout configuration error; output masking disabled")
-		return os.Stdout, os.Stderr
-	}
-	if outMasker == nil {
+	if err != nil || outMasker == nil { // no error is possible with usable entries
 		return os.Stdout, os.Stderr
 	}
 	errMasker, _ := NewMaskingWriter(os.Stderr, cfg)

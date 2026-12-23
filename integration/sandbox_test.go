@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -541,3 +542,63 @@ func TestSandbox_WorkdirAccessible(t *testing.T) {
 		t.Errorf("expected file content in output, got: %s", out)
 	}
 }
+
+// TestSandbox_MaskStdout_BrokenConfig: one entry aigate can't use costs only
+// that entry. It says so once, and never runs unmasked because of it.
+func TestSandbox_MaskStdout_BrokenConfig(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping sandbox integration test in short mode")
+	}
+	skipWithoutSandbox(t)
+	bin := buildBinary(t)
+	for _, tc := range []struct {
+		name, global, project, want string
+		problems                    []string
+	}{
+		{"unknown preset", "presets: [anthropic, not_yet_known]", "", "sk-ant-*** " + fakeGitlab + " MINE-1", []string{"not_yet_known"}},
+		{"invalid pattern", "presets: [anthropic]\n  patterns: [{regex: '[oops'}, {regex: 'MINE-\\d'}]", "", "sk-ant-*** " + fakeGitlab + " ***", []string{"[oops"}},
+		{"typo in the project file", "presets: [anthropic]", "presets: [gitlba]", "sk-ant-*** " + fakeGitlab + " MINE-1", []string{"gitlba"}},
+		{"two problems", "presets: [anthropic, nope]", "patterns: [{regex: '('}]", "sk-ant-*** " + fakeGitlab + " MINE-1", []string{"nope", `"("`}},
+		{"nothing usable", "presets: [nope]\n  patterns: [{regex: '('}, {regex: ''}]", "", "sk-*** glpat-*** MINE-1", []string{"nope", `"("`, "empty", "built-in defaults"}},
+		{"all fine", "presets: [anthropic, gitlab]", "", "sk-ant-*** glpat-*** MINE-1", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := cliHome(t, "mask_stdout:\n  "+tc.global+"\n")
+			work := filepath.Join(home, "oss")
+			if tc.project != "" {
+				writeTree(t, work, 0o644, map[string]string{".aigate.yaml": "mask_stdout:\n  " + tc.project + "\n"})
+			}
+			cmd := exec.Command(bin, "run", "--", "/bin/echo", "sk-"+"ant-"+strings.Repeat("a1", 20), fakeGitlab, "MINE-1")
+			var stderr strings.Builder
+			cmd.Dir, cmd.Env, cmd.Stderr = work, append(os.Environ(), "HOME="+home), &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("run: %v\n%s", err, stderr.String())
+			}
+			if got := strings.TrimSpace(string(out)); got != tc.want {
+				t.Errorf("printed %q, want %q", got, tc.want)
+			}
+			said := strings.Count(stderr.String(), "[aigate] warning: mask_stdout")
+			if want := min(len(tc.problems), 1); said != want {
+				t.Errorf("warned %d times, want %d:\n%s", said, want, stderr.String())
+			}
+
+			doc := exec.Command(bin, "doctor", "--offline", "--json")
+			doc.Dir, doc.Env = work, cmd.Env
+			report, _ := doc.Output()
+			for _, p := range tc.problems {
+				if !strings.Contains(stderr.String(), p) {
+					t.Errorf("start doesn't mention %q:\n%s", p, stderr.String())
+				}
+				if quoted := strings.Trim(strconv.Quote(p), `"`); !strings.Contains(string(report), quoted) {
+					t.Errorf("doctor doesn't mention %q", p)
+				}
+			}
+			if bad := strings.Contains(string(report), "can't use"); bad != (len(tc.problems) > 0) {
+				t.Errorf("doctor reports unusable entries: %v, want %v", bad, !bad)
+			}
+		})
+	}
+}
+
+var fakeGitlab = "glp" + "at-" + strings.Repeat("b2", 10)

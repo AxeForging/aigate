@@ -72,6 +72,10 @@ func (a *RunAction) Execute(c *cli.Context) error {
 		Int("allowed_paths", len(merged.AllowedPaths)).
 		Msg("Running sandboxed command")
 
+	var unusable []string
+	if merged.MaskStdout, unusable = services.UsableMasking(merged.MaskStdout); len(unusable) > 0 {
+		fmt.Fprintf(os.Stderr, "[aigate] warning: mask_stdout has entries this version can't use; the others work: %s\n", strings.Join(unusable, "; "))
+	}
 	printIdentityBanner(globalCfg, identity)
 	printSandboxBanner(merged, workDir)
 	for _, port := range profile.Ports {

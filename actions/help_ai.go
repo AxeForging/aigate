@@ -232,6 +232,8 @@ OUTPUT MASKING (mask_stdout)
   All 16 presets are enabled by default for new configs (aigate init). Older
   configs keep their list: aigate doctor names what is missing and
   aigate init --upgrade adds it. aigate never changes a config unasked.
+  An unknown preset or invalid regex is skipped with a warning; the other rules
+  keep working, and if none is left the built-in defaults apply.
 
   Pattern options:
     regex            RE2-compatible regular expression (required)

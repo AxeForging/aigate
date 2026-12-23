@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"regexp"
@@ -148,42 +149,84 @@ const (
 	maskMaxHold = 4096
 )
 
+func presetRule(name string) (maskRule, error) {
+	f, isFinder := finderPresets[name]
+	rule, hints := maskRule{find: f.find}, f.hints
+	if !isFinder {
+		p, ok := builtinPresets[name]
+		if !ok {
+			return maskRule{}, fmt.Errorf("unknown preset %q (available: %s)", name, strings.Join(BuiltinPresetNames(), ", "))
+		}
+		re, err := regexp.Compile(p.pattern)
+		if err != nil {
+			return maskRule{}, fmt.Errorf("internal error compiling preset %q: %w", name, err)
+		}
+		rule.find, hints = findRegexp(re, p.showPrefix, nil), p.hints
+	}
+	for _, h := range hints {
+		rule.hints = append(rule.hints, []byte(h))
+	}
+	return rule, nil
+}
+
+func patternRule(mp domain.MaskPattern) (maskRule, error) {
+	if mp.Regex == "" {
+		return maskRule{}, errors.New("a pattern with an empty regex")
+	}
+	pattern := mp.Regex
+	if mp.CaseInsensitive {
+		pattern = "(?i)" + pattern
+	}
+	re, err := regexp.Compile(pattern)
+	if err != nil {
+		return maskRule{}, fmt.Errorf("invalid pattern %q: %w", mp.Regex, err)
+	}
+	return maskRule{find: findRegexp(re, mp.ShowPrefix, nil), raw: true}, nil
+}
+
+// UsableMasking returns cfg without the entries aigate can't use, such as a
+// preset only a newer version knows, and what is wrong with each. When none
+// is left it returns the defaults: a typo must not turn masking off.
+func UsableMasking(cfg domain.MaskStdout) (usable domain.MaskStdout, problems []string) {
+	for _, name := range cfg.Presets {
+		if _, err := presetRule(name); err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		usable.Presets = append(usable.Presets, name)
+	}
+	for _, mp := range cfg.Patterns {
+		if _, err := patternRule(mp); err != nil {
+			problems = append(problems, err.Error())
+			continue
+		}
+		usable.Patterns = append(usable.Patterns, mp)
+	}
+	if len(problems) > 0 && len(usable.Presets)+len(usable.Patterns) == 0 {
+		usable = NewConfigService().InitDefaultConfig().MaskStdout
+		problems = append(problems, "nothing usable is left, so the built-in defaults apply")
+	}
+	return usable, problems
+}
+
 // NewMaskingWriter builds a MaskingWriter from the given MaskStdout config.
 // Returns (nil, nil) when no presets or patterns are configured — callers
 // should fall back to the raw writer in that case.
 func NewMaskingWriter(out io.Writer, cfg domain.MaskStdout) (*MaskingWriter, error) {
 	var rules []maskRule
-
 	for _, name := range cfg.Presets {
-		f, isFinder := finderPresets[name]
-		rule, hints := maskRule{find: f.find}, f.hints
-		if !isFinder {
-			p, ok := builtinPresets[name]
-			if !ok {
-				return nil, fmt.Errorf("unknown mask_stdout preset %q (available: %s)", name, strings.Join(BuiltinPresetNames(), ", "))
-			}
-			re, err := regexp.Compile(p.pattern)
-			if err != nil {
-				return nil, fmt.Errorf("internal error compiling preset %q: %w", name, err)
-			}
-			rule.find, hints = findRegexp(re, p.showPrefix, nil), p.hints
-		}
-		for _, h := range hints {
-			rule.hints = append(rule.hints, []byte(h))
+		rule, err := presetRule(name)
+		if err != nil {
+			return nil, err
 		}
 		rules = append(rules, rule)
 	}
-
 	for _, mp := range cfg.Patterns {
-		pattern := mp.Regex
-		if mp.CaseInsensitive {
-			pattern = "(?i)" + pattern
-		}
-		re, err := regexp.Compile(pattern)
+		rule, err := patternRule(mp)
 		if err != nil {
-			return nil, fmt.Errorf("invalid mask_stdout pattern %q: %w", mp.Regex, err)
+			return nil, err
 		}
-		rules = append(rules, maskRule{find: findRegexp(re, mp.ShowPrefix, nil), raw: true})
+		rules = append(rules, rule)
 	}
 
 	if len(rules) == 0 {

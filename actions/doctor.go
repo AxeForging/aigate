@@ -112,6 +112,15 @@ func (a *DoctorAction) setupChecks(cfg *domain.Config, err error) []services.Che
 		masks.Status, masks.Fix = services.StatusNote, "aigate init --upgrade"
 		masks.Detail += "; an old pattern also hides code such as token = getToken()"
 	}
+	merged := cfg
+	wd, _ := os.Getwd()
+	if project, err := a.configSvc.LoadProject(wd); err == nil {
+		merged = a.configSvc.Merge(cfg, project)
+	}
+	if _, unusable := services.UsableMasking(merged.MaskStdout); len(unusable) > 0 {
+		masks.Status, masks.Fix = services.StatusWarn, "correct or remove them under mask_stdout in "+services.TildePath(path)+" or this folder's .aigate.yaml"
+		masks.Detail = "entries this version can't use: " + strings.Join(unusable, "; ")
+	}
 	if runtime.GOOS == "windows" { // no OS accounts there; what setup does is its own check (stat-roots)
 		return []services.Check{conf, masks}
 	}

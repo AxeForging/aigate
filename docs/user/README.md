@@ -391,9 +391,11 @@ never changes a config on its own. The upgrade also removes the
 every config, if you never edited it: `secret_value` takes its place, keeps
 the name visible and no longer hides code such as `token = getToken()`.
 
-Update aigate first wherever the same config is used: version 1.3 and older
-don't know the new names, and a preset name aigate doesn't know turns masking
-off for the whole session (with a warning when it starts).
+An entry aigate can't use (an unknown preset, an invalid or empty regex) is
+skipped and every other rule keeps working. `aigate run` says so once at the
+start and `aigate doctor` lists it. If nothing usable is left, the built-in
+defaults apply. Version 1.3 and older turn masking off for the whole session
+instead, so update aigate first wherever the same config is used.
 
 Lines are pre-checked for each preset's prefix, so more presets cost almost
 nothing (over 80 MB/s of typical output through all 16 on a laptop; agents print KB/s).

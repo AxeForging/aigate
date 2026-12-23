@@ -3,6 +3,7 @@ package services
 import (
 	"bytes"
 	"io"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -430,5 +431,24 @@ func TestMaskingWriter_KeepsEscapeSequencesWhole(t *testing.T) {
 	}
 	if got := buf2.String(); strings.HasSuffix(got, "\x1b") {
 		t.Errorf("shown part ends with a bare ESC: %q", got)
+	}
+}
+
+func TestUsableMasking_KeepsWhatWorks(t *testing.T) {
+	good := domain.MaskPattern{Regex: `MINE-\d+`}
+	for name, tc := range map[string]struct {
+		in, want domain.MaskStdout
+		problems int
+	}{
+		"nothing configured stays off": {},
+		"all fine":                     {in: domain.MaskStdout{Presets: []string{"jwt"}, Patterns: []domain.MaskPattern{good}}, want: domain.MaskStdout{Presets: []string{"jwt"}, Patterns: []domain.MaskPattern{good}}},
+		"bad ones go":                  {in: domain.MaskStdout{Presets: []string{"nope", "jwt"}, Patterns: []domain.MaskPattern{{Regex: "["}, good}}, want: domain.MaskStdout{Presets: []string{"jwt"}, Patterns: []domain.MaskPattern{good}}, problems: 2},
+		"only a pattern is left":       {in: domain.MaskStdout{Presets: []string{"nope"}, Patterns: []domain.MaskPattern{good}}, want: domain.MaskStdout{Patterns: []domain.MaskPattern{good}}, problems: 1},
+		"none left: defaults":          {in: domain.MaskStdout{Presets: []string{"nope"}}, want: NewConfigService().InitDefaultConfig().MaskStdout, problems: 2},
+	} {
+		got, problems := UsableMasking(tc.in)
+		if !reflect.DeepEqual(got, tc.want) || len(problems) != tc.problems {
+			t.Errorf("%s: got %+v, problems %q", name, got, problems)
+		}
 	}
 }
