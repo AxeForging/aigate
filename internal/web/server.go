@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io/fs"
 	"net/http"
+	"os"
 	"sort"
 	"time"
 
@@ -93,6 +94,7 @@ type overview struct {
 	ConfigPath  string                `json:"config_path"`
 	AuditPath   string                `json:"audit_path"`
 	Rules       rulesOverview         `json:"rules"`
+	Projects    []projectOverview     `json:"projects"`
 	Counters    countersOverview      `json:"counters"`
 	Events      []services.AuditEvent `json:"events"`
 	LastBlocked *services.AuditEvent  `json:"last_blocked,omitempty"`
@@ -103,6 +105,16 @@ type rulesOverview struct {
 	DenyExec     []string `json:"deny_exec"`
 	AllowNet     []string `json:"allow_net"`
 	AllowedPaths []string `json:"allowed_paths"`
+}
+
+// projectOverview is what one folder's .aigate.yaml opens beyond the person's
+// own rules, and what waits for their yes. The dashboard only shows it.
+type projectOverview struct {
+	Folder  string   `json:"folder"`
+	Allowed []string `json:"allowed"`
+	Waiting []string `json:"waiting"`
+	Command string   `json:"command,omitempty"` // says yes, run in the folder
+	Error   string   `json:"error,omitempty"`   // why no session starts there
 }
 
 type countersOverview struct {
@@ -141,6 +153,7 @@ func (s *Server) buildOverview() overview {
 			data.Events = append(data.Events, services.MaskEvent(e))
 		}
 	}
+	data.Projects = s.projects(cfg, events)
 	today := time.Now().Format("2006-01-02")
 	for _, event := range data.Events {
 		if event.Kind == "run_started" {
@@ -176,6 +189,50 @@ func (s *Server) buildOverview() overview {
 		data.Events = data.Events[:80]
 	}
 	return data
+}
+
+// projects looks at the .aigate.yaml of the folders with recent sessions, the
+// ones with a yes, and the one the dashboard runs in.
+func (s *Server) projects(cfg *domain.Config, events []services.AuditEvent) []projectOverview {
+	out := []projectOverview{}
+	if cfg == nil {
+		return out
+	}
+	here, _ := os.Getwd()
+	folders := []string{here}
+	for _, e := range events {
+		folders = append(folders, e.WorkDir)
+	}
+	remembered, _ := s.configSvc.AllowedProjects()
+	for _, p := range remembered {
+		folders = append(folders, p.Dir)
+	}
+	seen := map[string]bool{"": true}
+	for _, folder := range folders {
+		if seen[folder] {
+			continue
+		}
+		seen[folder] = true
+		dir := services.CanonicalPath(folder)
+		if dir != folder && seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		view := projectOverview{Folder: services.SafeText(services.TildePath(dir)), Allowed: []string{}, Waiting: []string{}}
+		switch project, err := s.configSvc.ProjectRules(cfg, dir, ""); {
+		case err != nil:
+			view.Error = services.SafeText(err.Error())
+		case project.File == nil:
+			continue
+		default:
+			view.Allowed, view.Waiting = services.Texts(project.Allowed), services.Texts(project.Waiting)
+			if len(project.Waiting) > 0 {
+				view.Command = project.YesCommand("")
+			}
+		}
+		out = append(out, view)
+	}
+	return out
 }
 
 func rulesFromConfig(cfg domain.Config) rulesOverview {

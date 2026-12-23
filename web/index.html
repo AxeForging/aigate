@@ -4,15 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>aigate — OS-level sandbox for AI coding agents</title>
-<meta name="description" content="aigate wraps Claude Code, Cursor, Copilot, and Aider in a kernel-enforced sandbox: POSIX ACLs, Linux namespaces, and egress allowlists that block file reads, command execution, and network calls at the OS level, not the application level. By AxeForge.">
+<meta name="description" content="aigate wraps Claude Code, Cursor, Copilot, and Aider in a kernel-enforced sandbox: POSIX ACLs, Linux namespaces, and egress allowlists (Linux) that block file reads, command execution, and network calls at the OS level, not the application level. By AxeForge.">
 <meta property="og:title" content="aigate — OS-level sandbox for AI coding agents">
-<meta property="og:description" content="Kernel-enforced file, command, and network isolation for AI coding tools. Like a Python venv, but for AI permissions. Bypassable app-level rules become unbypassable ACLs and namespaces.">
+<meta property="og:description" content="Kernel-enforced file and command isolation, plus network isolation on Linux, for AI coding tools. Like a Python venv, but for AI permissions. Bypassable app-level rules become unbypassable ACLs and namespaces.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://axeforging.github.io/aigate/">
 <meta property="og:image" content="https://axeforging.github.io/aigate/og-image.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="aigate — OS-level sandbox for AI coding agents">
-<meta name="twitter:description" content="Kernel-enforced file, command, and network isolation for Claude Code, Cursor, Copilot, and Aider.">
+<meta name="twitter:description" content="Kernel-enforced file and command isolation, plus network isolation on Linux, for Claude Code, Cursor, Copilot, and Aider.">
 <meta name="twitter:image" content="https://axeforging.github.io/aigate/og-image.png">
 <link rel="canonical" href="https://axeforging.github.io/aigate/">
 <link rel="icon" href="./favicon.png" type="image/png">
@@ -25,7 +25,7 @@
   "name": "aigate",
   "applicationCategory": "SecurityApplication",
   "operatingSystem": "Linux, macOS",
-  "description": "OS-level sandbox for AI coding agents. Kernel-enforced file, command, and network isolation for Claude Code, Cursor, Copilot, Aider, and any AI tool, using POSIX/macOS ACLs, Linux namespaces (bubblewrap), and egress allowlists instead of bypassable application-level permission checks.",
+  "description": "OS-level sandbox for AI coding agents. Kernel-enforced file and command isolation, plus network isolation on Linux, for Claude Code, Cursor, Copilot, Aider, and any AI tool, using POSIX/macOS ACLs, Linux namespaces (bubblewrap), and egress allowlists (Linux) instead of bypassable application-level permission checks.",
   "url": "https://axeforging.github.io/aigate/",
   "author": { "@type": "Organization", "name": "AxeForge", "url": "https://axeforge.io" },
   "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" }
@@ -252,7 +252,7 @@
           Claude Code, Cursor, Copilot, and Aider all rely on application-level
           permission systems (ignore files, allow/deny lists) that can be
           bypassed. aigate moves that boundary into the OS kernel: POSIX
-          ACLs, Linux namespaces, and egress allowlists physically block what the
+          ACLs, Linux namespaces, and egress allowlists (on Linux) physically block what the
           agent can read, execute, and reach on the network, regardless of what
           the model decides to try.
         </p>
@@ -270,7 +270,7 @@
         <div class="boundary-scroll">
           <div class="boundary-diagram">
             <svg id="boundary-svg" viewBox="0 0 1000 300" role="img" aria-labelledby="boundary-svg-title">
-              <title id="boundary-svg-title">Diagram of an AI agent process enclosed by a kernel-enforced sandbox boundary. Three gates control what may cross: FILE, EXEC, and NETWORK. Allowed syscalls pass through their gate; blocked syscalls bounce back inside the boundary.</title>
+              <title id="boundary-svg-title">Diagram of an AI agent process enclosed by a kernel-enforced sandbox boundary. On Linux, three gates control what may cross: FILE, EXEC, and NETWORK. Allowed syscalls pass through their gate; blocked syscalls bounce back inside the boundary.</title>
 
               <path class="corner-bracket" d="M130,50 L110,50 L110,70" />
               <path class="corner-bracket" d="M710,50 L730,50 L730,70" />
@@ -313,7 +313,7 @@
             </svg>
           </div>
         </div>
-        <p class="boundary-readout" id="boundary-readout">Every file read, command, and network call the agent makes is checked against your rules before it runs.</p>
+        <p class="boundary-readout" id="boundary-readout">Every file read, command, and network call the agent makes is checked against your rules before it runs (network calls on Linux).</p>
         <div class="boundary-legend">
           <span><span class="swatch swatch-blocked"></span>Blocked — kernel refuses, the process physically cannot cross</span>
           <span><span class="swatch swatch-allowed"></span>Allowed — matches an explicit rule</span>
@@ -340,7 +340,7 @@
         </div>
         <div class="glass-card feature-card">
           <div class="tone-row"><span class="feed-tone feed-tone-info"></span><h3>Network isolation</h3></div>
-          <p>Bubblewrap's <code>--unshare-net</code> plus <code>slirp4netns</code> and <code>iptables</code>/<code>ip6tables</code> restrict egress to your <code>allow_net</code> allowlist on Linux; Seatbelt <code>network-outbound</code> rules do the same on macOS.</p>
+          <p>Bubblewrap's <code>--unshare-net</code> plus <code>slirp4netns</code> and <code>iptables</code>/<code>ip6tables</code> restrict egress to your <code>allow_net</code> allowlist on Linux. macOS can't limit the network to a list of hosts yet: sessions there have the whole network, and one with an <code>allow_net</code> list doesn't start.</p>
         </div>
         <div class="glass-card feature-card">
           <div class="tone-row"><span class="feed-tone feed-tone-critical"></span><h3>Process isolation</h3></div>
@@ -361,7 +361,7 @@
       <table>
         <tr><th>Layer</th><th>Linux (bwrap)</th><th>Linux (unshare fallback)</th><th>macOS</th></tr>
         <tr><td>File</td><td>Declarative bind-mount overrides</td><td>Shell-script mount overrides</td><td>Seatbelt <code>file-read*</code> deny rules</td></tr>
-        <tr><td>Network</td><td><code>--unshare-net</code> + <code>slirp4netns</code> + <code>iptables</code></td><td>Nested <code>unshare</code> + <code>slirp4netns</code> + <code>iptables</code></td><td><code>sandbox-exec</code> <code>network-outbound</code> rules</td></tr>
+        <tr><td>Network</td><td><code>--unshare-net</code> + <code>slirp4netns</code> + <code>iptables</code></td><td>Nested <code>unshare</code> + <code>slirp4netns</code> + <code>iptables</code></td><td>Not limited: whole network, no per-host list yet</td></tr>
         <tr><td>Process</td><td><code>--unshare-user --unshare-pid</code>, sandboxed PID 1</td><td><code>unshare --user --map-root-user</code></td><td>Enforced by Sandbox.kext</td></tr>
         <tr><td>Command exec</td><td><code>mount --bind</code> deny stubs + arg-checking wrappers</td><td>Same bind-mount stubs</td><td><code>(deny process-exec)</code> rules</td></tr>
       </table>
@@ -394,6 +394,7 @@
       <table>
         <tr><th>What a session can reach</th><th>Linux</th><th>macOS</th></tr>
         <tr><td>Other identities' files, <code>gh</code> login, ssh keys</td><td>Hidden (bwrap)</td><td>Hidden (Seatbelt)</td></tr>
+        <tr><td>Network</td><td>Only the hosts in <code>allow_net</code></td><td>The whole network: no per-host limits yet</td></tr>
         <tr><td>Git author / committer</td><td>Per identity</td><td>Per identity</td></tr>
         <tr><td>Other identities' Claude login</td><td>Hidden</td><td>Separate Keychain item, not access-isolated (<code>aigate doctor</code> explains)</td></tr>
       </table>
@@ -425,7 +426,7 @@ $ aigate run -- claude
         <div class="glass-card guide-step">
           <div class="num">03</div>
           <h3><code>deny</code> / <code>allow</code></h3>
-          <p>Add or remove file, exec, and network rules, globally or per-project, via <code>.aigate.yaml</code>, which extends the global config.</p>
+          <p>Add or remove file, exec, and network rules, globally or per-project, via <code>.aigate.yaml</code>. A project file can make your rules stricter; to open more it needs your yes.</p>
         </div>
         <div class="glass-card guide-step">
           <div class="num">04</div>
@@ -455,7 +456,7 @@ $ aigate run -- claude
         </div>
         <div class="glass-card usecase-card">
           <h3>Stop credential exfiltration</h3>
-          <p>Deny read on <code>.env</code>, <code>secrets/</code>, and SSH keys, then mask API keys and tokens (Anthropic, OpenAI, GitHub, Cloudflare, Stripe, Slack and more) that still make it into stdout.</p>
+          <p>Deny read on <code>.env</code>, <code>secrets/</code>, and SSH keys, then mask API keys and tokens (Anthropic, OpenAI, GitHub, Cloudflare, Stripe, Slack, JWTs, passwords in URLs and more) that still make it into stdout. Masking covers printed output only, not what the agent reads or sends to its model.</p>
           <code>aigate deny read .env secrets/ *.pem</code>
         </div>
         <div class="glass-card usecase-card">

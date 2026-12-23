@@ -1,0 +1,164 @@
+# Lines that look like they hold a secret to a careless rule. They must come out
+# byte for byte the same.
+#
+# One line of output per line.
+# Empty lines and lines starting with # are skipped. Spaces count, also at the
+# start of a line.
+#
+# Between « and » stands what can't be written out:
+#   «esc» «tab» «space»   an escape byte, a tab, a space at the end of a line
+#   «jwt» «key» «pw» …    made-up secrets, put together in masker_cases_test.go
+#   «key-1»«key-2»        the same secret in two parts
+
+# Counts, files and empty prompts
+--token-limit 4096
+max_tokens: 1000
+"max_tokens": 1000,
+--max-tokens=100000
+tokens: 123456
+--password-file /run/secrets/db1
+--password-file=pw123.txt
+password:«space»
+Password:
+Enter token:«space»
+
+# References and placeholders
+API_KEY=$API_KEY
+API_KEY=${API_KEY}
+API_KEY="$API_KEY2"
+TOKEN=${TOKEN:-default12}
+${TOKEN}
+TOKEN=$(cat t1.txt)
+API_KEY=<your-key>
+--api-key <your-key>
+API_KEY=your-api-key-here
+API_KEY=YOUR_API_KEY
+API_KEY=xxxxxxxxxxxx
+"password": "{{ .Values.db1.password }}"
+token: ${{ secrets.GITHUB_TOKEN }}
+API_KEY=%API_KEY%
+$env:TOKEN = $env:TOKEN2
+
+# Code, types and messages
+token = getToken()
+token := parseToken2(input[3:])
+token = tokens[100]
+secret = hmac.New(sha256.New, key)
+password=settings.DB_PASSWORD_V2
+token=self.token2,
+apiKey: process.env.API_KEY,
+token = f"{prefix}123456"
+password: string;
+token: Option<String>,
+password: str = None
+token *string `json:"token"`
+if token == "" {
+func (t Token) Secret() string { return t.secret }
+case Token::Eof => 1,
+std::string token = next123();
+invalid token: unexpected end
+Error: secret: not found
+--password string   Password for the db
+  --token TOKEN  Token to use
+the --password flag and --token are optional
+"password": "Password is required"
+{"password": "Password is required", "user": "Who are you"}
+{"errors": {"password": "must be at least 8 long"}, "ok": false}
+{"token": "two words"}
+"token": "string"
+
+# Flags without a value
+--token --verbose
+docker build --secret id=npmrc,src=.npmrc .
+
+# Types, states and prose after a name
+password: str
+password: None
+password: null,
+password: true
+password: required
+password: password,
+token: accessToken,
+token: expired
+syntax error, unexpected token: identifier
+password: must be at least 8 characters
+The password: it must be long
+password: $DB_PASSWORD
+password: get_password()
+login(user, password=pw)
+password: config.db.password
+password: *default
+password: |
+token: 4096
+unexpected token: identifier in line 3
+
+# Other files that use the same words
+  id-token: write
+passwd: compat
+passwd: files systemd
+bob ALL=(ALL) NOPASSWD: ALL
+bob ALL=(ALL) NOPASSWD:ALL
+credentials: 'include',
+self.token = token
+this.password = password
+SIOCGLIFTOKEN = -0x3f879678
+LastToken = -2
+tool [--hw-passphrase HW_PASSPHRASE]
+password: "Enter the password for this host"
+- regex: 'MY_TOKEN=\S+'
+setting (Pre)-Master-Secret log filename
+def login(user, password=None):
+  "jsonwebtoken": "^9.0.2",
+<a accesskey="n" rel="next">
+
+# More names and values that are no secret
+USE_TOKEN=true
+TOKEN=1
+TOKEN_COUNT=123456
+password_hash: bcrypt12
+PrivateKey: testRSA2048PrivateKey,
+pkcs11:serial=1;token=PIV_II%20%28PIV%20Card%29;id=%01
+similar to "--password=" except the password
+--dhchap-secret=&lt;secret&gt;
+Sprintf("https://x-access-token:%[1]s@github.com/o/r", t)
+readonly STENCIL_PASS_DEPTH_PASS: 0x0B96;
+a.addToken=mT2x4567,Zi(r.display.measure)&&(b=at(m,r.doc))
+echo ${TOKEN:-default12}
+values after `PASSWORD=`) and `--token=` (see above)
+https://x-access-token:%[1]s@github.com/urfave/cli.git
+[[ $TOKEN==abcd1234x ]]
+PASSWORD=/run/secrets/db_password1
+token: https://example.com/a1b2c3d4e5f6
+"next_token": "a1b2c3d4e5f6a7b8c9d0"
+PWD=/home/me/src2
+
+# Ids, hashes and data
+commit «commit»
+4b7766d fix: thing
+id 3f2504e0-4f89-41d3-9a0c-0305e82c3301
+sha256:«sha256»
+data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+//# sourceMappingURL=data:application/json;base64,«eyJ»2ZXJzaW9uIjozLCJzb3VyY2VzIjpbXX0=
+
+# Addresses
+http://localhost:3000/@fs/a@b
+http://host:8080/@user
+https://medium.com/@me:x@y
+https://example.com:443/x?a=b@c
+git@github.com:org/repo
+ssh://git@github.com:22/org/repo.git
+docker://alpine:3.18@sha256:«commit»
+me@example.com
+postgres://$USER:$PASS@host/db
+postgres://${U}:${P}@host/db
+postgres://user:<password>@host
+"postgres://%s:%s@%s/%s"
+postgres://user:xxxxx@host/db
+postgres://user:****@host/db
+"http://localhost:80","a@b"
+http://localhost:80\nme@example.com
+
+# Masked already, and colour codes
+sk-*** and API_KEY=sk-***
+«esc»[32mtoken«esc»[0m = «esc»[33mgetToken«esc»[0m()
+«esc»[1mPassword:«esc»[0m«space»

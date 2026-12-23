@@ -1,6 +1,7 @@
 package services
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/AxeForging/aigate/domain"
@@ -255,5 +256,22 @@ func TestRemovePatterns_NotFound(t *testing.T) {
 	result := removePatterns([]string{"a", "b"}, []string{"x", "y"})
 	if len(result) != 2 {
 		t.Errorf("removePatterns len = %d, want 2 (nothing removed)", len(result))
+	}
+}
+
+func TestAddDenyRule_NetTakesHosts(t *testing.T) {
+	for host, ok := range map[string]bool{
+		"a.example": true, "A.Example.": true, "localhost": true, "my_host-1.example": true, "192.0.2.1": true, "2001:db8::1": true,
+		strings.Repeat("a", 63) + ".example": true,
+		"":                                   false, " ": false, "*": false, "*.example": false, "a b": false, "a..b": false, ".": false, ".a": false, "-a.example": false,
+		"a.example:443": false, "https://a.example": false, "a.example/x": false, "10.0.0.0/8": false, "a.example,b.example": false,
+		"[2001:db8::1]": false, "a\nb": false, "b\u00fccher.example": false,
+		strings.Repeat("a", 64) + ".example": false, strings.Repeat("a.", 127) + "aa": false,
+	} {
+		cfg := &domain.Config{AllowNet: []string{"x.example"}}
+		err := NewRuleService().AddDenyRule(cfg, domain.RuleTypeNet, []string{"y.example", host})
+		if (err == nil) != ok || !ok && len(cfg.AllowNet) != 1 {
+			t.Errorf("%q: %v, list %q", host, err, cfg.AllowNet)
+		}
 	}
 }

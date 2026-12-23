@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/AxeForging/aigate/domain"
@@ -30,21 +31,33 @@ func (a *ExplainAction) Execute(c *cli.Context) error {
 		return fmt.Errorf("usage: aigate explain PATH   or   aigate explain -- COMMAND [ARGS…]\n  e.g. aigate explain ~/.ssh/id_ed25519\n       aigate explain -- curl https://example.com")
 	}
 	wd, _ := os.Getwd()
-	global, profile, err := buildRunProfile(a.configSvc, wd, c.String("identity"), c.StringSlice("allow-path"))
+	global, profile, project, err := buildRunProfile(a.configSvc, wd, c.String("identity"), c.StringSlice("allow-path"), nil)
 	if err != nil {
 		return err
 	}
-	var e services.Explanation
-	if len(args) == 1 && !c.Bool("command") && (c.Bool("path") || isPathArg(args[0], wd)) {
-		e = services.ExplainPath(profile, global, args[0])
-	} else {
-		e = services.ExplainCommand(profile, global, args, c.Bool("judge"))
+	explain := func(profile domain.SandboxProfile, askModels bool) services.Explanation {
+		if len(args) == 1 && !c.Bool("command") && (c.Bool("path") || isPathArg(args[0], wd)) {
+			return services.ExplainPath(profile, global, args[0])
+		}
+		return services.ExplainHostList(runtime.GOOS, profile, services.ExplainCommand(profile, global, args, askModels))
+	}
+	e := explain(profile, c.Bool("judge"))
+	if !e.Allowed && len(project.Waiting) > 0 {
+		withYes := profile
+		withYes.Config = project.WithWaiting(profile.Config)
+		if explain(withYes, false).Allowed {
+			e.Reason += "; this folder's .aigate.yaml asks for it and waits for your yes"
+			e.Fix = project.YesCommand(c.String("identity"))
+		}
 	}
 	if c.Bool("json") {
 		out, _ := json.MarshalIndent(map[string]any{"identity": identityLabel(profile.Identity), "explanation": e}, "", "  ")
 		fmt.Println(string(out))
 	} else {
 		fmt.Print(renderExplanation(e, profile.Identity))
+		if n := len(project.Waiting); n > 0 {
+			fmt.Printf("  waiting:  %s in .aigate.yaml, for your yes (list: aigate status)\n", services.Things(n))
+		}
 	}
 	if !e.Allowed {
 		return cli.NewExitError("", 1)
@@ -86,17 +99,17 @@ func renderExplanation(e services.Explanation, id *domain.ResolvedIdentity) stri
 	} else if e.Access == services.AccessAsk {
 		verdict = "allowed, but the judge would ask you first"
 	}
-	fmt.Fprintf(&b, "%s → %s\n", e.Subject, verdict)
-	fmt.Fprintf(&b, "  why:      %s\n", e.Reason)
+	fmt.Fprintf(&b, "%s → %s\n", services.SafeText(e.Subject), verdict)
+	fmt.Fprintf(&b, "  why:      %s\n", services.SafeText(e.Reason))
 	if e.Layer != "" {
 		layer := e.Layer
 		if e.Rule != "" {
 			layer += " (" + e.Rule + ")"
 		}
-		fmt.Fprintf(&b, "  layer:    %s\n", layer)
+		fmt.Fprintf(&b, "  layer:    %s\n", services.SafeText(layer))
 	}
 	if e.Fix != "" && (!e.Allowed || e.Access == services.AccessAsk) {
-		fmt.Fprintf(&b, "  to allow: %s\n", e.Fix)
+		fmt.Fprintf(&b, "  to allow: %s\n", services.SafeText(e.Fix))
 	}
 	for _, p := range e.Parts {
 		mark := "✓"
@@ -105,7 +118,7 @@ func renderExplanation(e services.Explanation, id *domain.ResolvedIdentity) stri
 		} else if p.Access == services.AccessAsk {
 			mark = "?"
 		}
-		fmt.Fprintf(&b, "  %s %s: %s — %s\n", mark, p.Subject, p.Access, p.Reason)
+		fmt.Fprintf(&b, "  %s %s: %s — %s\n", mark, services.SafeText(p.Subject), p.Access, services.SafeText(p.Reason))
 	}
 	fmt.Fprintf(&b, "  identity: %s\n", identityLabel(id))
 	return b.String()

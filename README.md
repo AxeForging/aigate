@@ -50,7 +50,7 @@ flowchart LR
     end
 
     sb -. "hidden: other identities, secrets,<br/>$HOME outside scope, agent sockets" .- deny[("✗")]
-    agent -- "network: allow-list only" --> net(("internet"))
+    agent -- "network: allow-list (Linux)" --> net(("internet"))
     hook -- "socket" --> broker["Judge (outside)<br/>rules → Clef-flash → Clef"]
     broker -- "deny / ask / silent" --> hook
     broker --> audit[("audit log")]
@@ -60,10 +60,10 @@ flowchart LR
 
 | Layer | What it does |
 |---|---|
-| **Sandbox** | Files outside the working dir and allowed paths are invisible; deny rules for secrets (`.env`, `~/.ssh`, `*.pem` …) and commands (`curl`, `ssh` …); egress limited to an allow-list; host agent/keyring sockets hidden. |
+| **Sandbox** | Files outside the working dir and allowed paths are invisible; deny rules for secrets (`.env`, `~/.ssh`, `*.pem` …) and commands (`curl`, `ssh` …); egress limited to an allow-list on Linux (macOS can't limit it by host yet, Windows neither: see [network isolation](docs/user/README.md#network-isolation)); host agent/keyring sockets hidden. |
 | **Identities** | One per account (work, personal, clients): its own Claude Code + GitHub CLI login, git author and ssh key. A session can't see the others. |
 | **Judge** *(optional)* | Local rules in microseconds, then Cloudflare Clef / Jev models when rules have no opinion. Can only deny or ask; credentials and audit stay outside the sandbox. |
-| **Masking + audit** | Secrets (Anthropic, OpenAI, GitHub, Cloudflare, AWS, Stripe …) redacted from output; every block, verdict and override recorded and shown in `aigate serve`. |
+| **Masking + audit** | Secrets (Anthropic, OpenAI, GitHub, Cloudflare, AWS, Stripe …, JWTs, passwords in URLs, values after `--api-key` or `PASSWORD=`) redacted from printed output (not from what the agent reads or sends to its model); every block, verdict and override recorded and shown in `aigate serve`. |
 
 ## Common commands
 
@@ -71,6 +71,7 @@ flowchart LR
 |---|---|
 | `aigate run [--identity NAME] [--judge=off] -- CMD` | Run a tool in the sandbox |
 | `aigate deny read\|exec\|net …` / `aigate allow …` | Change rules (`.aigate.yaml` per project) |
+| `aigate allow project`, `aigate deny project` | Give or take back your yes to what a project's `.aigate.yaml` opens beyond your own rules |
 | `aigate identity add\|use\|list\|show\|remove`, `aigate whoami` | Manage identities |
 | `aigate judge install\|uninstall\|eval\|allow-once ID` | Manage the judge |
 | `aigate explain PATH` / `aigate explain -- CMD` | Would it be allowed here? Which layer decides, how to change it |
@@ -83,4 +84,4 @@ Everything else: `aigate --help`, `aigate help-ai`.
 - **Users** — [docs/user/README.md](docs/user/README.md): setup, every command, config, identities, judge, troubleshooting
 - **AI assistants / contributors** — [docs/AI/README.md](docs/AI/README.md): architecture, design decisions, testing (`make test`, `make test-vm DISTRO=all`)
 
-Tested on Fedora, Ubuntu, Debian, Arch, Rocky, macOS and Windows 11 ([what differs there](docs/user/README.md#windows)). MIT — see [LICENSE](LICENSE).
+Tested on Fedora, Ubuntu, Debian, Arch, Rocky, macOS and Windows 11 ([what differs on Windows](docs/user/README.md#windows)). MIT — see [LICENSE](LICENSE).

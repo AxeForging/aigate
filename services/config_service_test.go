@@ -285,7 +285,7 @@ func TestMissingDefaultPresets(t *testing.T) {
 		want    []string
 	}{
 		{"older config misses newer presets, in default order", []string{"github", "openai", "anthropic", "aws_key", "aws_secret", "bearer"},
-			[]string{"cloudflare", "gitlab", "slack", "stripe", "google", "npm", "huggingface"}},
+			[]string{"cloudflare", "gitlab", "slack", "stripe", "google", "npm", "huggingface", "jwt", "url_password", "secret_value"}},
 		{"up to date", all, nil},
 		{"own extra presets don't count", append(append([]string{}, all...), "custom"), nil},
 		{"none enabled at all", nil, all},

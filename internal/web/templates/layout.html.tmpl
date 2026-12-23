@@ -149,7 +149,7 @@
       <header class="section-head">
         <div>
           <h2 id="policy-title">Policy</h2>
-          <p>Rules every <code>aigate run</code> session enforces. Change them with <code>aigate allow</code> / <code>aigate deny</code>.</p>
+          <p>Your own rules, for every <code>aigate run</code> session. A folder's <code>.aigate.yaml</code> can add to them (below). Change them with <code>aigate allow</code> / <code>aigate deny</code>.</p>
         </div>
       </header>
       <div class="policy-grid">
@@ -165,7 +165,7 @@
         </article>
         <article class="card policy">
           <h3>Allowed hosts <span class="badge" data-field="rule-net">{{len .Rules.AllowNet}}</span></h3>
-          <p class="policy-help">allow_net — every other host is unreachable</p>
+          <p class="policy-help">allow_net — on Linux, every other host is unreachable</p>
           <ul data-list="allow-net">{{range .Rules.AllowNet}}<li>{{.}}</li>{{else}}<li class="muted">any host (no allow_net)</li>{{end}}</ul>
         </article>
         <article class="card policy">
@@ -173,6 +173,13 @@
           <p class="policy-help">allowed_paths — plus the working folder; the rest of $HOME is hidden</p>
           <ul data-list="allowed-paths">{{range .Rules.AllowedPaths}}<li>{{.}}</li>{{else}}<li class="muted">scope off — all of $HOME is reachable</li>{{end}}</ul>
         </article>
+      </div>
+      <div class="policy-grid projects" data-list="projects" aria-label="What folders' .aigate.yaml files open">
+        {{range .Projects}}<article class="card policy">
+          <h3>{{.Folder}}</h3>
+          <p class="policy-help">.aigate.yaml{{if .Error}} — no session starts here{{else if .Waiting}} — left out until you say yes. Run in that folder: <code>{{.Command}}</code>{{else if not .Allowed}} — opens nothing beyond your own rules{{end}}</p>
+          <ul>{{if .Error}}<li>{{.Error}}</li>{{end}}{{range .Waiting}}<li>Waiting: {{.}}</li>{{end}}{{range .Allowed}}<li>Open, with your yes: {{.}}</li>{{end}}</ul>
+        </article>{{end}}
       </div>
       <dl class="paths">
         <div><dt>Config file</dt><dd><code>{{tilde .ConfigPath}}</code></dd></div>

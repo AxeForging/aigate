@@ -333,9 +333,7 @@ func deniedPaths(profile domain.SandboxProfile) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if home, err := os.UserHomeDir(); err == nil {
-		denied = append(denied, filepath.Join(home, ".aigate"))
-	}
+	denied = append(denied, configDirs()...)
 	for _, p := range denyExecPaths(profile.Config.DenyExec) {
 		if !systemReadable(p) {
 			denied = append(denied, p)

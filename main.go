@@ -49,6 +49,7 @@ func main() {
 	explainAction := actions.NewExplainAction(configSvc)
 	denyAction := actions.NewDenyAction(ruleSvc, configSvc, platform)
 	allowAction := actions.NewAllowAction(ruleSvc, configSvc, platform)
+	projectAction := actions.NewProjectAction(configSvc)
 	runAction := actions.NewRunAction(runnerSvc, configSvc, platform)
 	statusAction := actions.NewStatusAction(configSvc, platform)
 	resetAction := actions.NewResetAction(platform, configSvc)
@@ -95,8 +96,9 @@ func main() {
 				},
 				{
 					Name:        "net",
-					Usage:       "Restrict AI agent network access (allow only --except domains)",
-					Description: "Examples:\n   aigate deny net --except api.anthropic.com --except api.github.com",
+					Usage:       "Let sessions reach only the --except hosts, or take a host off that list (Linux)",
+					ArgsUsage:   "[HOST...]",
+					Description: "Examples:\n   aigate deny net --except api.anthropic.com --except api.github.com   # only these\n   aigate deny net api.github.com   # take it off the list\n\nAn empty list means the whole network, so the last host stays: to open\neverything, set allow_net: [] in ~/.aigate/config.yaml.",
 					Flags:       []cli.Flag{exceptFlag, verboseFlag, dryRunFlag},
 					Action:      denyAction.ExecuteNet,
 				},
@@ -106,6 +108,12 @@ func main() {
 					Description: "Examples:\n   aigate deny path ~/.npm\n\nRemoving the last entry turns scope mode off ($HOME fully accessible again).",
 					Flags:       []cli.Flag{verboseFlag},
 					Action:      denyAction.ExecutePath,
+				},
+				{
+					Name:      "project",
+					Usage:     "Take back your yes to a folder's .aigate.yaml (default: this folder)",
+					ArgsUsage: "[FOLDER]",
+					Action:    projectAction.Deny,
 				},
 			},
 		},
@@ -127,7 +135,7 @@ func main() {
 				},
 				{
 					Name:   "net",
-					Usage:  "Remove network deny rules (add allowed domains)",
+					Usage:  "Add hosts to the list that sessions can reach",
 					Flags:  []cli.Flag{verboseFlag},
 					Action: allowAction.ExecuteNet,
 				},
@@ -137,6 +145,14 @@ func main() {
 					Description: "With scope mode active, only the working directory and allowed paths are\naccessible inside the sandbox — the rest of $HOME is hidden (reads AND writes).\n\nExamples:\n   aigate allow path ~/.cache ~/.config\n   aigate allow path ../shared-lib",
 					Flags:       []cli.Flag{verboseFlag},
 					Action:      allowAction.ExecutePath,
+				},
+				{
+					Name:        "project",
+					Usage:       "Say yes to what this folder's .aigate.yaml opens beyond your own rules",
+					ArgsUsage:   "[ID]",
+					Description: "Lists what the file would open and asks. With the ID from the message at the\nstart of a session it doesn't ask, as long as the file still asks for the same.\nTake it back with: aigate deny project\n\nExamples:\n   aigate allow project\n   aigate allow project --list   # every folder with a yes",
+					Flags:       []cli.Flag{identityFlag, cli.BoolFlag{Name: "list", Usage: "List every folder you said yes to, and to what"}},
+					Action:      projectAction.Allow,
 				},
 			},
 		},

@@ -1,5 +1,8 @@
 name: Release
 
+# Our own release notes go in docs/releases/<tag>.md (e.g. docs/releases/v1.4.0.md)
+# and are used as they are. Without that file they are generated.
+
 on:
   workflow_dispatch:
     inputs:
@@ -21,9 +24,9 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v6
         with:
-          go-version: '1.26.11'
+          go-version-file: go.mod # its toolchain line
           cache: true
 
       - name: Run tests
@@ -31,21 +34,35 @@ jobs:
 
       - name: Determine version
         id: version
+        if: inputs.tag == ''
         uses: AxeForging/releaseforge@main
         with:
           command: bump
 
-      - name: Set tag
+      - name: Set tag and look for our notes
         id: tag
+        env:
+          TAG: ${{ inputs.tag || steps.version.outputs.next-version }}
         run: |
-          if [ -n "${{ inputs.tag }}" ]; then
-            echo "tag=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          if ! printf '%s\n' "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?'; then
+            echo "::error::'$TAG' is not a release tag like v1.4.0"
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          notes="docs/releases/$TAG.md"
+          if [ -s "$notes" ]; then
+            echo "Release notes: $notes"
+            echo "notes=$notes" >> "$GITHUB_OUTPUT"
+          elif [ -e "$notes" ]; then
+            echo "::error::$notes is empty"
+            exit 1
           else
-            echo "tag=${{ steps.version.outputs.next-version }}" >> "$GITHUB_OUTPUT"
+            echo "::notice::No $notes, so the release notes are generated"
           fi
 
       - name: Generate release notes
         id: notes
+        if: steps.tag.outputs.notes == ''
         uses: AxeForging/releaseforge@main
         with:
           command: generate
@@ -61,7 +78,7 @@ jobs:
       - name: Run GoReleaser
         uses: goreleaser/goreleaser-action@v6
         with:
-          version: latest
-          args: release --clean --release-notes ${{ steps.notes.outputs.release-notes }}
+          version: v2.20.7
+          args: release --clean --release-notes ${{ steps.tag.outputs.notes || steps.notes.outputs.release-notes }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

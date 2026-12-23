@@ -12,7 +12,10 @@ import (
 
 	"github.com/AxeForging/aigate/domain"
 	"github.com/AxeForging/aigate/helpers"
+	"golang.org/x/sys/unix"
 )
+
+const getTermios, setTermios = unix.TIOCGETA, unix.TIOCSETA
 
 func newPlatform(exec Executor) Platform {
 	return &DarwinPlatform{exec: exec}
@@ -181,6 +184,9 @@ func (p *DarwinPlatform) ListACLs(workDir string) ([]string, error) {
 }
 
 func (p *DarwinPlatform) RunSandboxed(profile domain.SandboxProfile, cmd string, args []string, stdout, stderr io.Writer) error {
+	if err := HostListRefusal("darwin", profile); err != nil {
+		return err
+	}
 	// Generate sandbox-exec profile
 	sbProfile := generateSeatbeltProfile(profile)
 
@@ -204,7 +210,7 @@ func (p *DarwinPlatform) RunSandboxed(profile domain.SandboxProfile, cmd string,
 	sandboxArgs = append(sandboxArgs, identityEnvCommand(profile)...)
 	sandboxArgs = append(sandboxArgs, cmd)
 	sandboxArgs = append(sandboxArgs, args...)
-	return p.exec.RunPassthroughWith(stdout, stderr, "sandbox-exec", sandboxArgs...)
+	return p.exec.RunPassthroughWith(nil, stdout, stderr, "sandbox-exec", sandboxArgs...)
 }
 
 // writeSeatbeltScopeRules emits the allowed_paths scope rules: nothing under
@@ -281,6 +287,22 @@ func parentsWithin(p, root string) []string {
 	}
 }
 
+// controllingTerminal is the path of the terminal aigate runs in, if any.
+func controllingTerminal() string {
+	self, err := unix.SysctlKinfoProc("kern.proc.pid", os.Getpid())
+	if err != nil {
+		return ""
+	}
+	names, _ := filepath.Glob("/dev/ttys*")
+	for _, name := range names {
+		var st unix.Stat_t
+		if unix.Stat(name, &st) == nil && st.Rdev == self.Eproc.Tdev {
+			return name
+		}
+	}
+	return ""
+}
+
 func generateSeatbeltProfile(profile domain.SandboxProfile) string {
 	var sb strings.Builder
 	sb.WriteString("(version 1)\n")
@@ -314,21 +336,19 @@ func generateSeatbeltProfile(profile domain.SandboxProfile) string {
 		fmt.Fprintf(&sb, "(allow file-read* (literal %q))\n", realPath(id.SSHKey))
 	}
 
-	// Deny read access to aigate config directory
-	if home, err := os.UserHomeDir(); err == nil {
-		configDir := filepath.Join(home, ".aigate")
-		fmt.Fprintf(&sb, "(deny file-read* (subpath %q))\n", realPath(configDir))
+	// aigate's own folder: neither read nor changed.
+	for _, dir := range configDirs() {
+		fmt.Fprintf(&sb, "(deny file-read* file-write* (subpath %q))\n", dir)
 	}
 
 	// Deny execution of blocked commands
 	for _, entry := range profile.Config.DenyExec {
-		parts := strings.SplitN(entry, " ", 2)
-		if len(parts) == 2 {
+		words := strings.Fields(entry)
+		if len(words) != 1 {
 			// Subcommand blocks can't be enforced via Seatbelt; pre-sandbox check handles these
 			continue
 		}
-		// Full command block: find all instances via PATH
-		if path, err := exec.LookPath(entry); err == nil {
+		if path, err := exec.LookPath(words[0]); err == nil {
 			fmt.Fprintf(&sb, "(deny process-exec (literal %q))\n", realPath(path))
 		}
 	}
@@ -338,14 +358,20 @@ func generateSeatbeltProfile(profile domain.SandboxProfile) string {
 	if sock := os.Getenv("SSH_AUTH_SOCK"); filepath.IsAbs(sock) {
 		fmt.Fprintf(&sb, "(deny network-outbound (remote unix-socket (path-literal %q)))\n", realPath(sock))
 	}
-
-	// Network restrictions
-	if len(profile.Config.AllowNet) > 0 {
-		sb.WriteString("(deny network-outbound)\n")
-		sb.WriteString("(allow network-outbound (local ip))\n")
-		for _, host := range profile.Config.AllowNet {
-			fmt.Fprintf(&sb, "(allow network-outbound (remote ip %q))\n", host)
+	// tmux and screen: the user's own terminals.
+	if sock := tmuxSocket(); sock != "" {
+		fmt.Fprintf(&sb, "(deny network-outbound (remote unix-socket (path-literal %q)))\n", realPath(sock))
+	}
+	for _, d := range terminalSocketDirs() {
+		if d != "" {
+			fmt.Fprintf(&sb, "(deny file-read* file-write* (subpath %q))\n", realPath(d))
+			fmt.Fprintf(&sb, "(deny network-outbound (remote unix-socket (subpath %q)))\n", realPath(d))
 		}
+	}
+
+	// The program has a terminal of its own (see session).
+	if tty := controllingTerminal(); tty != "" {
+		fmt.Fprintf(&sb, "(deny file-read-data file-write-data (literal %q))\n", tty)
 	}
 
 	return sb.String()

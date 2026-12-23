@@ -42,8 +42,13 @@ COMMAND RESTRICTIONS (deny exec)
 
 NETWORK RESTRICTIONS (deny net)
   aigate deny net --except api.anthropic.com --except api.github.com
-      # Block all outbound except listed domains
-  aigate allow net api.github.com          # Remove a domain from allow list
+      # Block all outbound except listed domains (Linux)
+      # macOS can't limit the network to a list of hosts yet: with hosts in
+      # allow_net no session starts there. Keep allow_net: [] on a Mac; sessions
+      # then have the whole network.
+  aigate allow net api.github.com          # Add a host to that list
+  aigate deny net api.github.com           # Take it off the list (never the last one:
+                                           # an empty list means the whole network)
 
 FILESYSTEM SCOPE (allowed_paths)
   When allowed_paths is non-empty, scope mode is ON: inside the sandbox only
@@ -125,8 +130,14 @@ CONFIGURATION
   Global config:   ~/.aigate/config.yaml
   Project config:  .aigate.yaml (in project root, merged with global)
 
-  Project configs add to global rules (deny_read, deny_exec, allow_net are
-  unioned). Resource limits in project config override global values.
+  Project configs add to global rules. What opens more than the global config
+  (allowed_paths, allow_net hosts, higher resource limits) is left out until
+  the person says yes, at the question when a session starts or with:
+  aigate allow project           # List what .aigate.yaml opens, and ask
+  aigate allow project ID        # Yes to exactly the list that ID stands for
+  aigate allow project --list    # Every folder with a yes
+  aigate deny project            # Take it back
+  A session can't say yes itself: ask the person to run it outside.
 
   Example ~/.aigate/config.yaml:
     group: ai-agents
@@ -175,6 +186,9 @@ CONFIGURATION
         - google
         - npm
         - huggingface
+        - jwt
+        - url_password
+        - secret_value
 
   Example .aigate.yaml (project-level, adds to global):
     deny_read:
@@ -198,6 +212,9 @@ OUTPUT MASKING (mask_stdout)
   Redacts secrets from stdout/stderr before they reach the terminal. Applied in
   addition to kernel-level sandbox protections (defense-in-depth).
 
+  It covers printed output only. It does not change what the agent reads, or
+  what the agent sends to its model: use deny_read to keep a file from it.
+
   Built-in presets:
     openai      sk-... / sk-proj-...           → sk-***
     anthropic   sk-ant-...                     → sk-ant-***
@@ -212,9 +229,22 @@ OUTPUT MASKING (mask_stdout)
     google      AIza... API keys               → AIza***
     npm         npm_...                        → npm_***
     huggingface hf_...                         → hf_***
+    jwt         eyJ....eyJ....signature        → eyJ***
+    url_password  scheme://user:PASSWORD@host  → scheme://user:***@host
+    secret_value  --api-key VALUE, API_KEY=VALUE, "password": "VALUE"
+                                               → --api-key ***, API_KEY=***, "password": "***"
 
-  All 13 presets are enabled by default for new configs (aigate init). Older
-  configs keep their list: aigate init --upgrade adds the missing ones.
+  secret_value goes by the name (…token, …secret, …password, api_key, …). Any
+  value is hidden after a flag (--api-key x), in quotes, in name=x, and on a line
+  that is only the pair (password: x). In a sentence or code only values that look
+  generated are. References ($API_KEY, <your-key>, getToken()), types (string,
+  null), paths and names like --token-limit stay.
+
+  All 16 presets are enabled by default for new configs (aigate init). Older
+  configs keep their list: aigate doctor names what is missing and
+  aigate init --upgrade adds it. aigate never changes a config unasked.
+  An unknown preset or invalid regex is skipped with a warning; the other rules
+  keep working, and if none is left the built-in defaults apply.
 
   Pattern options:
     regex            RE2-compatible regular expression (required)
@@ -228,16 +258,16 @@ OUTPUT MASKING (mask_stdout)
           show_prefix: 0                   # → ***
         - regex: "token-[a-zA-Z0-9]{16}"
           show_prefix: 6                   # → token-***
-        - regex: "(?:password|secret)\\s*[=:]\\s*\\S+"
+        - regex: "ticket\\s*[=:]\\s*\\S+"
           show_prefix: 0
-          case_insensitive: true           # catches PASSWORD=, Password=, etc.
+          case_insensitive: true           # catches TICKET=, Ticket:, etc.
 
 WHAT THE AI AGENT SEES INSIDE THE SANDBOX
   Startup banner on stderr:
     [aigate] sandbox active
     [aigate] deny_read: .env, secrets/, *.pem
     [aigate] deny_exec: curl, wget, ssh
-    [aigate] allow_net: api.anthropic.com (all other outbound connections will be blocked)
+    [aigate] allow_net: api.anthropic.com (all other outbound connections will be blocked)   # Linux
     [aigate] allowed_paths: ~/.cache, ~/.config (plus the working directory; the rest of $HOME is hidden)
     [aigate] mask_stdout: openai, anthropic, aws_key, aws_secret, github, bearer, cloudflare, …
 
@@ -253,7 +283,8 @@ WHAT THE AI AGENT SEES INSIDE THE SANDBOX
 
   Policy summary file at /tmp/.aigate-policy lists all active restrictions.
 
-  Network connections to non-allowed hosts are rejected (connection refused).
+  Network connections to non-allowed hosts are rejected (connection refused) on
+  Linux. macOS and Windows can't limit the network by host.
 
 COMMON PATTERNS
   Node.js project:

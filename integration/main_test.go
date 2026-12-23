@@ -15,5 +15,8 @@ func TestMain(m *testing.M) {
 		fmt.Println("skipped on Windows: unix-only suite")
 		os.Exit(0)
 	}
+	// Run from a Claude Code session, this names the developer's real settings,
+	// and the judge install tests would edit them.
+	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
 	os.Exit(m.Run())
 }

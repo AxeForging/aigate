@@ -3,6 +3,7 @@ package actions
 import (
 	"fmt"
 	"os"
+	"runtime"
 
 	"github.com/AxeForging/aigate/domain"
 	"github.com/AxeForging/aigate/helpers"
@@ -50,7 +51,31 @@ func (a *AllowAction) ExecuteNet(c *cli.Context) error {
 	if len(domains) == 0 {
 		return fmt.Errorf("usage: aigate allow net <domain> [domain...]")
 	}
-	return a.removeRule(domain.RuleTypeNet, domains)
+	cfg, err := a.configSvc.LoadGlobal()
+	if err != nil {
+		return fmt.Errorf("%w", helpers.ErrNotInitialized)
+	}
+	if len(cfg.AllowNet) == 0 { // a first host would close everything else
+		fmt.Println("Nothing to add: allow_net is empty, so your rules already give sessions the whole network.")
+		fmt.Println("To limit it to some hosts: aigate deny net --except HOST")
+		return nil
+	}
+	if err := a.ruleSvc.AddDenyRule(cfg, domain.RuleTypeNet, domains); err != nil {
+		return err
+	}
+	if err := a.configSvc.SaveGlobal(cfg); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	printHosts(cfg)
+	return nil
+}
+
+// printHosts says what sessions can reach after a change.
+func printHosts(cfg *domain.Config) {
+	fmt.Printf("Sessions can reach only: %s\n", services.SafeList(cfg.AllowNet))
+	if w := services.HostListWarning(runtime.GOOS, cfg); w != "" {
+		fmt.Fprintln(os.Stderr, w)
+	}
 }
 
 // ExecutePath adds paths to the allowed_paths session scope. Note the inverse

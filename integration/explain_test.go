@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -74,7 +75,11 @@ func TestExplain_AgreesWithRun(t *testing.T) {
 
 func TestExplain_CommandsAndUsage(t *testing.T) {
 	bin := buildBinary(t)
-	home := cliHome(t, identityCLIConfig+"deny_exec: [curl, \"kubectl delete\"]\nallow_net: [api.github.com]\njudge:\n  enabled: true\n  chain: [rules]\n")
+	hosts := "[api.github.com]"
+	if runtime.GOOS == "darwin" { // no session starts with hosts there: TestMacNetwork_ListStopsTheSession
+		hosts = "[]"
+	}
+	home := cliHome(t, identityCLIConfig+"deny_exec: [curl, \"kubectl delete\"]\nallow_net: "+hosts+"\njudge:\n  enabled: true\n  chain: [rules]\n")
 	run := func(args ...string) (string, int) {
 		cmd := exec.Command(bin, append([]string{"explain"}, args...)...)
 		cmd.Env, cmd.Dir = append(cmd.Environ(), "HOME="+home), home
@@ -100,6 +105,9 @@ func TestExplain_CommandsAndUsage(t *testing.T) {
 		{nil, 1, []string{"usage: aigate explain PATH"}},
 	}
 	for _, tt := range tests {
+		if hosts == "[]" && strings.Contains(strings.Join(tt.wantInText, " "), "allow_net") {
+			continue
+		}
 		out, code := run(tt.args...)
 		if code != tt.code {
 			t.Errorf("%v: exit %d, want %d\n%s", tt.args, code, tt.code, out)

@@ -48,6 +48,12 @@ func runSandboxedCmd(t *testing.T, bin string, env []string, workDir string, cmd
 	if _, err := exec.LookPath("bwrap"); err != nil {
 		t.Skip("bwrap not found, skipping sandbox escape test")
 	}
+	return runCommand(t, bin, env, workDir, cmdAndArgs...)
+}
+
+// runCommand is runSandboxedCmd for tests that run on a Mac too.
+func runCommand(t *testing.T, bin string, env []string, workDir string, cmdAndArgs ...string) (string, error) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), escapeTestTimeout)
 	defer cancel()
 	fullArgs := append([]string{"run", "--"}, cmdAndArgs...)

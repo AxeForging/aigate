@@ -2,6 +2,7 @@ package actions
 
 import (
 	"fmt"
+	"os"
 	"runtime"
 
 	"github.com/AxeForging/aigate/helpers"
@@ -38,6 +39,12 @@ func (a *StatusAction) Execute(c *cli.Context) error {
 		return fmt.Errorf("failed to load config: %w", err)
 	}
 
+	workDir, _ := os.Getwd()
+	_, profile, project, projectErr := buildRunProfile(a.configSvc, workDir, "", nil, nil)
+	if projectErr == nil {
+		cfg = &profile.Config // what `aigate run` enforces in this folder
+	}
+
 	fmt.Println("Status: INITIALIZED")
 	fmt.Printf("  Group: %s\n", cfg.Group)
 	fmt.Printf("  User:  %s\n\n", cfg.User)
@@ -49,13 +56,19 @@ func (a *StatusAction) Execute(c *cli.Context) error {
 	fmt.Printf("  Group exists: %v\n", groupExists)
 	fmt.Printf("  User exists:  %v\n\n", userExists)
 
+	if projectErr != nil {
+		fmt.Printf("This folder: no session starts here: %v\n\n", projectErr)
+	} else {
+		printProject(os.Stdout, project)
+	}
+
 	// Show rules
 	fmt.Println("Deny Read Rules:")
 	if len(cfg.DenyRead) == 0 {
 		fmt.Println("  (none)")
 	}
 	for _, r := range cfg.DenyRead {
-		fmt.Printf("  - %s\n", r)
+		fmt.Printf("  - %s\n", services.SafeText(r))
 	}
 
 	fmt.Println("\nDeny Exec Rules:")
@@ -63,7 +76,7 @@ func (a *StatusAction) Execute(c *cli.Context) error {
 		fmt.Println("  (none)")
 	}
 	for _, r := range cfg.DenyExec {
-		fmt.Printf("  - %s\n", r)
+		fmt.Printf("  - %s\n", services.SafeText(r))
 	}
 
 	fmt.Println("\nAllowed Network Domains:")
@@ -71,9 +84,12 @@ func (a *StatusAction) Execute(c *cli.Context) error {
 		fmt.Println("  (none - all network allowed)")
 	}
 	for _, r := range cfg.AllowNet {
-		fmt.Printf("  - %s\n", r)
+		fmt.Printf("  - %s\n", services.SafeText(r))
 	}
 
+	if w := services.HostListWarning(runtime.GOOS, cfg); w != "" {
+		fmt.Println("  " + w)
+	}
 	if runtime.GOOS == "windows" {
 		fmt.Printf("  Windows can't filter by host, so this list is not applied there: sessions get no network,\n")
 		fmt.Printf("  or all of it with windows_allow_network (now: %v)\n", cfg.WindowsAllowNetwork)
@@ -90,12 +106,12 @@ func (a *StatusAction) Execute(c *cli.Context) error {
 		fmt.Println("  Only the working directory and these paths are accessible;")
 		fmt.Println("  the rest of $HOME is hidden inside the sandbox:")
 		for _, r := range cfg.AllowedPaths {
-			fmt.Printf("  - %s\n", r)
+			fmt.Printf("  - %s\n", services.SafeText(tildePath(r)))
 		}
 	}
 
 	fmt.Printf("\nResource Limits:\n")
-	fmt.Printf("  Max Memory:  %s\n", cfg.ResourceLimits.MaxMemory)
+	fmt.Printf("  Max Memory:  %s\n", services.SafeText(cfg.ResourceLimits.MaxMemory))
 	fmt.Printf("  Max CPU:     %d%%\n", cfg.ResourceLimits.MaxCPUPercent)
 	fmt.Printf("  Max PIDs:    %d\n", cfg.ResourceLimits.MaxPIDs)
 

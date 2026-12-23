@@ -197,3 +197,23 @@ func RedactForReport(s string) string {
 	s = absHomePath.ReplaceAllString(s, "$1/USER")
 	return maskSecrets(s)
 }
+
+// ProjectChecks says what this folder's .aigate.yaml opens and what in it
+// waits for the person's yes. No check without a file or a problem with it.
+func ProjectChecks(r *ProjectRules, err error) []Check {
+	c := Check{ID: "project-rules", Group: "Setup", Name: "this folder's rules", Status: StatusOK}
+	switch {
+	case err != nil:
+		c.Status, c.Detail, c.Fix = StatusFail, "sessions won't start here: "+err.Error(), "correct .aigate.yaml in this folder"
+	case r.File == nil:
+		return nil
+	case len(r.Waiting) > 0:
+		c.Status, c.Fix = StatusNote, r.YesCommand("")
+		c.Detail = Things(len(r.Waiting)) + " in .aigate.yaml left out until you say yes: " + strings.Join(Texts(r.Waiting), "; ")
+	case len(r.Allowed) > 0:
+		c.Detail = ".aigate.yaml opens, with your yes: " + strings.Join(Texts(r.Allowed), "; ")
+	default:
+		c.Detail = ".aigate.yaml adds rules and opens nothing"
+	}
+	return []Check{c}
+}

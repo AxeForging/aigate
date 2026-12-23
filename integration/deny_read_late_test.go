@@ -39,6 +39,11 @@ func TestDenyRead_LateFiles(t *testing.T) {
 		}
 	}
 	write("existing.pem", "OLD_PEM\n")
+	// Neither a rule about mount nor another program of that name on PATH
+	// makes a difference.
+	write(".aigate.yaml", "deny_exec: [mount, nsenter]\n")
+	writeTree(t, work, 0o755, map[string]string{"bin/mount": "#!/bin/sh\ntouch " + work + "/wrong-mount\n"})
+	env = append(env, "PATH="+filepath.Join(work, "bin")+":"+os.Getenv("PATH"))
 
 	script := `touch started
 while [ ! -e go ]; do sleep 0.05; done
@@ -91,6 +96,9 @@ echo DONE`
 		t.Fatalf("sandbox timed out:\n%s", out.String())
 	}
 	got := out.String()
+	if _, err := os.Stat(filepath.Join(work, "wrong-mount")); err == nil {
+		t.Error("a program from the working folder was used to hide files")
+	}
 	for _, leak := range []string{"LATE_ENV", "LATE_SECRET", "NEW_PEM"} {
 		if strings.Contains(got, leak) {
 			t.Errorf("late file content %s readable inside the sandbox:\n%s", leak, got)

@@ -387,7 +387,7 @@ func TestBuildBwrapArgs_SharedDenyMarkerForMultipleFiles(t *testing.T) {
 	// Find source paths for both binds
 	var sources []string
 	for i := 0; i+2 < len(args); i++ {
-		if args[i] == "--bind" && (args[i+2] == tmpDir+"/a.txt" || args[i+2] == tmpDir+"/b.txt") {
+		if args[i] == "--ro-bind" && (args[i+2] == tmpDir+"/a.txt" || args[i+2] == tmpDir+"/b.txt") {
 			sources = append(sources, args[i+1])
 		}
 	}
@@ -439,7 +439,7 @@ func TestBuildBwrapExecDenyArgs_WorkdirBinary(t *testing.T) {
 		Config:  domain.Config{DenyExec: []string{"blocked-tool"}},
 		WorkDir: tmpDir,
 	}
-	args, tmp, err := buildBwrapExecDenyArgs(profile)
+	args, tmp, err := buildBwrapExecDenyArgs(profile, wholeHost)
 	defer cleanupTmp(tmp)
 	if err != nil {
 		t.Fatalf("buildBwrapExecDenyArgs() error = %v", err)
@@ -453,9 +453,12 @@ func TestBuildBwrapExecDenyArgs_WorkdirBinary(t *testing.T) {
 
 // ── buildBwrapExecDenyArgs ───────────────────────────────────────────────────
 
+// wholeHost are bwrap args that show everything.
+var wholeHost = []string{"--ro-bind", "/", "/"}
+
 func TestBuildBwrapExecDenyArgs_Empty(t *testing.T) {
 	profile := domain.SandboxProfile{Config: domain.Config{DenyExec: nil}}
-	args, tmp, err := buildBwrapExecDenyArgs(profile)
+	args, tmp, err := buildBwrapExecDenyArgs(profile, wholeHost)
 	if err != nil {
 		t.Fatalf("buildBwrapExecDenyArgs() error = %v", err)
 	}
@@ -472,7 +475,7 @@ func TestBuildBwrapExecDenyArgs_FullBlock(t *testing.T) {
 	profile := domain.SandboxProfile{
 		Config: domain.Config{DenyExec: []string{"sh"}},
 	}
-	args, tmp, err := buildBwrapExecDenyArgs(profile)
+	args, tmp, err := buildBwrapExecDenyArgs(profile, wholeHost)
 	defer cleanupTmp(tmp)
 	if err != nil {
 		t.Fatalf("buildBwrapExecDenyArgs() error = %v", err)
@@ -481,8 +484,8 @@ func TestBuildBwrapExecDenyArgs_FullBlock(t *testing.T) {
 	if len(args) == 0 {
 		t.Fatal("expected bind args for 'sh'")
 	}
-	if args[0] != "--bind" {
-		t.Errorf("first arg should be --bind, got %q", args[0])
+	if args[0] != "--ro-bind" {
+		t.Errorf("first arg should be --ro-bind, got %q", args[0])
 	}
 
 	// The stub file should exist and be executable
@@ -517,7 +520,7 @@ func TestBuildBwrapExecDenyArgs_FullBlock_UnknownCommand(t *testing.T) {
 	profile := domain.SandboxProfile{
 		Config: domain.Config{DenyExec: []string{"this-binary-does-not-exist-ever"}},
 	}
-	args, tmp, err := buildBwrapExecDenyArgs(profile)
+	args, tmp, err := buildBwrapExecDenyArgs(profile, wholeHost)
 	defer cleanupTmp(tmp)
 	if err != nil {
 		t.Fatalf("buildBwrapExecDenyArgs() error = %v", err)
@@ -534,7 +537,7 @@ func TestBuildBwrapExecDenyArgs_SubBlock(t *testing.T) {
 	profile := domain.SandboxProfile{
 		Config: domain.Config{DenyExec: []string{"sh -c"}},
 	}
-	args, tmp, err := buildBwrapExecDenyArgs(profile)
+	args, tmp, err := buildBwrapExecDenyArgs(profile, wholeHost)
 	defer cleanupTmp(tmp)
 	if err != nil {
 		t.Fatalf("buildBwrapExecDenyArgs() error = %v", err)
@@ -542,7 +545,7 @@ func TestBuildBwrapExecDenyArgs_SubBlock(t *testing.T) {
 
 	// Expect at least two bind pairs: origPath→origInSandbox and wrapPath→origPath
 	if len(args) < 6 {
-		t.Fatalf("expected at least 6 args (two --bind pairs), got %d: %v", len(args), args)
+		t.Fatalf("expected at least 6 args (two bind pairs), got %d: %v", len(args), args)
 	}
 
 	// origInSandbox should be referenced
@@ -551,17 +554,17 @@ func TestBuildBwrapExecDenyArgs_SubBlock(t *testing.T) {
 	}
 
 	// Find the wrapper file (source of --bind wrapPath resolvedPath).
-	// Symlinks are resolved for the destination, so use resolveForBwrap.
+	// Symlinks are resolved for the destination, so use resolveLinks.
 	origPath, _ := exec.LookPath("sh")
-	resolvedSh := resolveForBwrap(origPath)
+	resolvedSh := resolveLinks(origPath)
 	var wrapperPath string
 	for i := 0; i+2 < len(args); i++ {
-		if args[i] == "--bind" && args[i+1] != origPath && args[i+2] == resolvedSh {
+		if args[i] == "--ro-bind" && args[i+2] == resolvedSh {
 			wrapperPath = args[i+1]
 		}
 	}
 	if wrapperPath == "" {
-		t.Fatalf("could not find wrapper bind (--bind <wrap> %s), args: %v", resolvedSh, args)
+		t.Fatalf("could not find wrapper bind (--ro-bind <wrap> %s), args: %v", resolvedSh, args)
 	}
 
 	data, err := os.ReadFile(wrapperPath)
@@ -573,7 +576,7 @@ func TestBuildBwrapExecDenyArgs_SubBlock(t *testing.T) {
 	if !strings.Contains(wrapContent, "/tmp/.aigate-orig-sh") {
 		t.Errorf("wrapper should exec /tmp/.aigate-orig-sh, content:\n%s", wrapContent)
 	}
-	if !strings.Contains(wrapContent, "-c)") {
+	if !strings.Contains(wrapContent, "'-c '*)") {
 		t.Errorf("wrapper should contain case arm for '-c', content:\n%s", wrapContent)
 	}
 	if !strings.Contains(wrapContent, "exit 126") {
@@ -596,7 +599,7 @@ func TestBuildBwrapExecDenyArgs_Mixed(t *testing.T) {
 	profile := domain.SandboxProfile{
 		Config: domain.Config{DenyExec: []string{"sh", "sh -c"}},
 	}
-	args, tmp, err := buildBwrapExecDenyArgs(profile)
+	args, tmp, err := buildBwrapExecDenyArgs(profile, wholeHost)
 	defer cleanupTmp(tmp)
 	if err != nil {
 		t.Fatalf("buildBwrapExecDenyArgs() error = %v", err)
