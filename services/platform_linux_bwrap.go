@@ -288,7 +288,16 @@ func scopeMarkerContent(profile domain.SandboxProfile) string {
 
 // writeTmpFile creates a named temp file with the given content and returns its path.
 func writeTmpFile(pattern, content string) (string, error) {
-	f, err := os.CreateTemp("", pattern)
+	if dir := runDir(); dir != "" {
+		if path, err := writeTmpFileIn(dir, pattern, content); err == nil {
+			return path, nil
+		}
+	}
+	return writeTmpFileIn("", pattern, content)
+}
+
+func writeTmpFileIn(dir, pattern, content string) (string, error) {
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return "", err
 	}
@@ -447,12 +456,15 @@ func loopbackUp(fibTrie string) bool {
 func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Builder, apiSocket string, cleanup func(), err error) {
 	out = &strings.Builder{}
 	args := slirpArgs(childPID, ipv6)
-	removeAPI := func() {}
+	removeAPI, workDir := func() {}, ""
 	if api {
-		if apiSocket, removeAPI, err = slirpAPISocket(); err != nil {
+		dir, err := SocketDir("aigate-slirp-")
+		if err != nil {
 			return out, "", func() {}, fmt.Errorf("publish ports: %w", err)
 		}
-		args = append([]string{"--api-socket", apiSocket}, args...)
+		// Relative to the folder it starts in, so the path is short there too.
+		args = append([]string{"--api-socket", slirpSocket}, args...)
+		apiSocket, removeAPI, workDir = dir.Socket(slirpSocket), dir.Remove, dir.Path
 	}
 	readyR, readyW, err := os.Pipe()
 	if err != nil {
@@ -470,6 +482,7 @@ func startSlirp(childPID int, userns *os.File, ipv6, api bool) (out *strings.Bui
 	}
 	args = append([]string{"--ready-fd", "3", "--userns-path", "/proc/self/fd/4", "--exit-fd", "5"}, args...)
 	cmd := exec.Command("slirp4netns", args...)
+	cmd.Dir = workDir
 	cmd.Stdout, cmd.Stderr = out, out // protocol chatter; kept to explain a failure
 	cmd.ExtraFiles = []*os.File{readyW, userns, aliveR}
 	err = cmd.Start()

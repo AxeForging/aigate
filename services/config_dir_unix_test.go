@@ -5,7 +5,10 @@ package services
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/AxeForging/aigate/domain"
 )
@@ -70,5 +73,52 @@ func TestConfigDirRefusal_Reach(t *testing.T) {
 	link(".aigate/real.yaml", ".aigate/config.yaml")
 	if !refused("~/.aigate") {
 		t.Error("~/.aigate is allowed and has a link: that can't be called safe")
+	}
+}
+
+// What an aigate that was killed left in ~/.aigate/run goes away, what a
+// session was just set up with stays.
+func TestRunDir_RemovesOldLeftovers(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only used on Linux")
+	}
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := runDir()
+	if want := filepath.Join(home, ".aigate", "run"); dir != want {
+		t.Fatalf("runDir() = %q, want %q", dir, want)
+	}
+	for name, age := range map[string]time.Duration{"old": 25 * time.Hour, "new": 23 * time.Hour} {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, time.Time{}, time.Now().Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runDir()
+	if left, _ := os.ReadDir(dir); len(left) != 1 || left[0].Name() != "new" {
+		t.Errorf("left: %v, want only new", left)
+	}
+}
+
+// A socket never goes to the temp folder, where another session may reach it:
+// where aigate can't write to ~/.aigate, that is an error.
+func TestSocketDir_NeverInTheTempFolder(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only used on Linux")
+	}
+	home, tmp := filepath.Join(t.TempDir(), "file"), t.TempDir()
+	if err := os.WriteFile(home, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", tmp)
+	if _, err := SocketDir("aigate-x-"); err == nil || !strings.Contains(err.Error(), "~/.aigate/run") {
+		t.Errorf("got %v, want an error that names ~/.aigate/run", err)
+	}
+	if left, _ := os.ReadDir(tmp); len(left) > 0 {
+		t.Errorf("in the temp folder: %v", left)
 	}
 }

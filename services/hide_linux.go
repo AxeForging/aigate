@@ -19,18 +19,18 @@ import (
 // belong to the session.
 
 // applyRules puts what the rules deny out of reach. The files that stand in
-// come from the stage's folder; it and /proc are opened first, for the rules may
-// hide those too.
+// come from stageDir; it and /proc are opened first, for the rules may hide
+// those too. After that the session can only read what is there.
 func (s execStep) applyRules() error {
-	if len(s.hide)+len(s.deny)+len(s.limit) == 0 {
-		return nil
-	}
 	workDir, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	stage, err := pathFD(s.stage)
+	stage, err := pathFD(stageDir)
 	if err != nil {
+		return err
+	}
+	if err := nothingAt(stageHome); err != nil {
 		return err
 	}
 	// From here on a descriptor's number is a path to what it is open on.
@@ -58,8 +58,27 @@ func (s execStep) applyRules() error {
 			return fmt.Errorf("deny %s: %w", TildePath(path), err)
 		}
 	}
+	if err := unix.Mount("", stage, "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY, ""); err != nil {
+		return err
+	}
 	// By name, so that relative paths go through the new mounts.
 	return os.Chdir(workDir)
+}
+
+// nothingAt refuses a folder that still shows something: the setup put the
+// home folder aside there and must have taken it away again.
+func nothingAt(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if isNotThere(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if len(entries) > 0 {
+		return fmt.Errorf("the home folder is still at %s", dir)
+	}
+	return nil
 }
 
 func isNotThere(err error) bool {

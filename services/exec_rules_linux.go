@@ -56,7 +56,7 @@ func planExecRules(profile domain.SandboxProfile) execRules {
 		}
 		if len(found) == 0 {
 			if !missing[words[0]] {
-				helpers.Log.Warn().Str("cmd", words[0]).Msg("deny_exec subcommand: binary not found in PATH, skipping")
+				helpers.Log.Debug().Str("cmd", words[0]).Msg("deny_exec subcommand: not installed, nothing to deny")
 			}
 			missing[words[0]] = true
 			continue

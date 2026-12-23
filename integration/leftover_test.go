@@ -5,6 +5,7 @@ package integration
 import (
 	"bufio"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -34,6 +35,10 @@ func TestSandbox_NothingOutlivesAigate(t *testing.T) {
 			{"SIGHUP", func(p *os.Process, _ *os.File) error { return p.Signal(syscall.SIGHUP) }},
 			{"SIGTERM", func(p *os.Process, _ *os.File) error { return p.Signal(syscall.SIGTERM) }},
 			{"SIGKILL", func(p *os.Process, _ *os.File) error { return p.Kill() }},
+			{"SIGKILL after Ctrl+Z", func(p *os.Process, _ *os.File) error {
+				stop(t, p)
+				return p.Kill()
+			}},
 		} {
 			t.Run(c.name, func(t *testing.T) {
 				inR, inW, err := os.Pipe()
@@ -76,6 +81,70 @@ func TestSandbox_NothingOutlivesAigate(t *testing.T) {
 	})
 }
 
+// stop does what Ctrl+Z does to aigate with redirected input, and returns once
+// aigate has stopped.
+func stop(t *testing.T, p *os.Process) {
+	t.Helper()
+	if err := p.Signal(syscall.SIGTSTP); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); procState(p.Pid) != "T"; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("aigate didn't stop")
+		}
+	}
+}
+
+// After Ctrl+Z and fg a session goes on, with nothing added to it.
+func TestSandbox_GoesOnAfterCtrlZ(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("finds the processes in /proc")
+	}
+	eachSandbox(t, func(t *testing.T, bin string, env []string, work string) {
+		cmd, in, _, out, _ := startOn(t, bin, env, work, "", "echo started; while read -r x; do echo got $x; done; exit 3")
+		out.waitFor(t, "started")
+		before := descendants(cmd.Process.Pid)
+		for _, word := range []string{"one", "two"} {
+			stop(t, cmd.Process)
+			stopped := descendants(cmd.Process.Pid)
+			if err := cmd.Process.Signal(syscall.SIGCONT); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(in, word+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			out.waitFor(t, "got "+word)
+			for pid := range before {
+				delete(stopped, pid)
+			}
+			checkGone(t, stopped)
+		}
+		_ = in.(io.Closer).Close()
+		_ = cmd.Wait()
+		if got := cmd.ProcessState.ExitCode(); got != 3 {
+			t.Errorf("exit code %d, want 3", got)
+		}
+	})
+}
+
+// When aigate itself is told to end, its exit code says by which signal, as a
+// shell's does.
+func TestSandbox_ExitCodeWhenAigateIsEnded(t *testing.T) {
+	eachSandbox(t, func(t *testing.T, bin string, env []string, work string) {
+		for sig, want := range map[syscall.Signal]int{syscall.SIGHUP: 129, syscall.SIGINT: 130, syscall.SIGTERM: 143} {
+			cmd, _, _, out, _ := startOn(t, bin, env, work, "", "PATH=$PATH:/usr/bin:/bin; echo started; exec sleep 60")
+			out.waitFor(t, "started")
+			if err := cmd.Process.Signal(sig); err != nil {
+				t.Fatal(err)
+			}
+			_ = cmd.Wait()
+			if got := cmd.ProcessState.ExitCode(); got != want {
+				t.Errorf("%v: exit code %d, want %d", sig, got, want)
+			}
+		}
+	})
+}
+
 // A session ends with the program's own exit code, also after a signal, and
 // doesn't wait for what the program left running.
 func TestSandbox_ExitCodes(t *testing.T) {
@@ -93,9 +162,6 @@ func TestSandbox_ExitCodes(t *testing.T) {
 			if runtime.GOOS == "darwin" { // the program runs without a first process of ours around it
 				if strings.HasPrefix(script, "sleep") {
 					continue // nothing ends it with the session there
-				}
-				if want > 128 {
-					want = 255
 				}
 			}
 			cmd := exec.Command(bin, "run", "--", "/bin/sh", "-c", "PATH=$PATH:/usr/bin:/bin; "+script)
@@ -147,6 +213,13 @@ func descendants(pid int) map[int]string {
 		next = append(next, children[next[0]]...)
 	}
 	return found
+}
+
+func procState(pid int) string {
+	b, _ := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+	_, rest, _ := strings.Cut(string(b), ") ")
+	state, _, _ := strings.Cut(rest, " ")
+	return state
 }
 
 func procName(pid int) string {

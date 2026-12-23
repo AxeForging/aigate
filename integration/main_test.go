@@ -5,6 +5,8 @@ import (
 	"os"
 	"runtime"
 	"testing"
+
+	"github.com/AxeForging/aigate/internal/testhome"
 )
 
 // This suite drives sh scripts and the Linux/macOS sandboxes, and points
@@ -15,8 +17,7 @@ func TestMain(m *testing.M) {
 		fmt.Println("skipped on Windows: unix-only suite")
 		os.Exit(0)
 	}
-	// Run from a Claude Code session, this names the developer's real settings,
-	// and the judge install tests would edit them.
-	_ = os.Unsetenv("CLAUDE_CONFIG_DIR")
-	os.Exit(m.Run())
+	// Also CLAUDE_CONFIG_DIR: it names the developer's real settings, which the
+	// judge install tests would edit.
+	os.Exit(testhome.Main(m, nil))
 }

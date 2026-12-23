@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"time"
 )
 
@@ -16,14 +15,8 @@ import (
 // firewallRules) sends it on to 127.0.0.1:PORT there, so dev servers that
 // only listen on localhost (the usual default) are reachable too.
 
-// slirpAPISocket returns a private path for slirp4netns' control socket.
-func slirpAPISocket() (path string, cleanup func(), err error) {
-	dir, err := os.MkdirTemp("", "aigate-slirp-")
-	if err != nil {
-		return "", func() {}, err
-	}
-	return filepath.Join(dir, "api.sock"), func() { _ = os.RemoveAll(dir) }, nil
-}
+// slirpSocket is slirp4netns' control socket, in a folder of its own.
+const slirpSocket = "api.sock"
 
 // publishPorts asks slirp4netns to forward 127.0.0.1:PORT on the host into
 // the sandbox. A port that can't be published (already in use) is reported

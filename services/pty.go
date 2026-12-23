@@ -3,6 +3,7 @@
 package services
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -143,13 +144,19 @@ func (s *session) stopSignals() {
 // should end it, it is killed.
 func (s *session) passSignals(signals <-chan os.Signal) {
 	group, asked := -s.cmd.Process.Pid, false
+	unguard := func() {}
+	defer func() { unguard() }()
 	for sig := range signals {
 		switch sig {
 		case syscall.SIGTSTP: // Ctrl+Z: both stop; fg sends SIGCONT
+			unguard()
+			unguard = guardStopped(-group)
 			_ = syscall.Kill(group, syscall.SIGSTOP)
 			_ = syscall.Kill(os.Getpid(), syscall.SIGSTOP)
 		case syscall.SIGCONT:
 			_ = syscall.Kill(group, syscall.SIGCONT)
+			unguard()
+			unguard = func() {}
 		default:
 			if asked {
 				sig = syscall.SIGKILL
@@ -158,6 +165,47 @@ func (s *session) passSignals(signals <-chan os.Signal) {
 			asked = true
 		}
 	}
+}
+
+// guardStopped starts a shell that ends the process group when aigate is gone
+// before release is called. What is stopped can't notice that itself. As long
+// as aigate doesn't go on, the group's number can't become another one's.
+func guardStopped(group int) (release func()) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return func() {}
+	}
+	defer r.Close() //nolint:errcheck
+	guard := exec.Command("/bin/sh", "-c", `read -r _; kill -s KILL -- "-$1"`, "sh", strconv.Itoa(group))
+	guard.Stdin, guard.Env = r, []string{}
+	guard.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // Ctrl+Z is not for it
+	if err := guard.Start(); err != nil {
+		_ = w.Close()
+		return func() {}
+	}
+	return func() {
+		_ = guard.Process.Kill()
+		_ = guard.Wait() // before the pipe ends
+		_ = w.Close()
+	}
+}
+
+// endedBySignal gives what a signal ended the exit code shells give it.
+type endedBySignal struct {
+	*exec.ExitError
+	signal syscall.Signal
+}
+
+func (e endedBySignal) ExitCode() int { return 128 + int(e.signal) }
+
+func signalAsCode(err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		if status, ok := exit.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+			return endedBySignal{exit, status.Signal()}
+		}
+	}
+	return err
 }
 
 // abort ends the session without waiting for the program.
@@ -174,7 +222,7 @@ func (s *session) abort() {
 func (s *session) wait() error {
 	if s.ptm == nil {
 		defer s.stopSignals()
-		return s.cmd.Wait()
+		return signalAsCode(s.cmd.Wait())
 	}
 	defer func() { _ = s.ptm.Close() }()
 
@@ -218,7 +266,7 @@ func (s *session) wait() error {
 	if mw, ok := s.screen.(*MaskingWriter); ok {
 		_ = mw.Flush()
 	}
-	return err
+	return signalAsCode(err)
 }
 
 // rawInput makes every key go straight to the program's terminal, which does

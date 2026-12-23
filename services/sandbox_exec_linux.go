@@ -30,7 +30,6 @@ const SandboxExecArg = "__sandbox-exec"
 const (
 	optInit  = "--init"  // the second start, which holds no capabilities in any thread
 	optAlive = "--alive" // FD: see aliveFD
-	optStage = "--stage" // DIR: see sandboxExecStage
 	optHide  = "--hide"  // PATH: matches deny_read
 	optDeny  = "--deny"  // PATH: a program that can't run
 	optLimit = "--limit" // PATH: a program some subcommands of which can't run
@@ -82,7 +81,6 @@ func SandboxExec(args []string) int {
 type execStep struct {
 	init, enter       bool
 	alive             int // -1: none
-	stage             string
 	hide, deny, limit []string
 }
 
@@ -109,8 +107,6 @@ func parseExecStep(args []string) (execStep, error) {
 				return step, fmt.Errorf("%s: %w", option, err)
 			}
 			step.alive = fd
-		case optStage:
-			step.stage = value
 		case optHide:
 			step.hide = append(step.hide, value)
 		case optDeny:
@@ -249,80 +245,123 @@ func sandboxExecBinary() (string, error) {
 	return CanonicalPath(exe), nil
 }
 
-// sandboxExecStage is what the unshare fallback, whose /tmp is the host's,
-// prepares for one run: a folder of its own, with an empty file that the aigate
-// binary (src) is bound over and the files that stand in for denied ones.
+// sandboxExecStage is what the unshare fallback sets a session up with: the
+// aigate binary (src) and the files that stand in for denied ones, in stageDir.
 type sandboxExecStage struct {
-	src, dir string
-	alive    int // see aliveFD
-	rules    execRules
+	src   string
+	alive int // see aliveFD
+	rules execRules
 }
 
-// Files in the stage's folder.
+// The setup script gives the session a /dev/shm of its own, as bwrap does, and
+// makes stageDir in it. Only root can move /dev/shm, so no other session gets at
+// what is there; in /tmp or home it could.
 const (
-	stageAigate   = "aigate"
+	sharedMemory  = "/dev/shm"
+	stageDir      = sharedMemory + "/.aigate"
+	stageAigate   = stageDir + "/aigate"
+	stageHome     = stageDir + "/home" // see buildScopeOverrides
+	stageJudge    = stageDir + "/judge.sock"
 	stageHidden   = "hidden" // the deny_read marker
 	stageDenied   = "denied" // stands in for a denied program
 	stageScript   = "script-"
 	stageOriginal = "original-"
 )
 
-// stageSandboxExec makes the folder; cleanup removes it after the run.
+// stageSandboxExec prepares one run; call cleanup after it.
 func stageSandboxExec(profile domain.SandboxProfile) (sandboxExecStage, func(), error) {
-	fail := func(err error) (sandboxExecStage, func(), error) {
-		return sandboxExecStage{}, func() {}, fmt.Errorf("stage sandbox exec: %w", err)
+	if info, err := os.Stat(sharedMemory); err != nil || !info.IsDir() {
+		return sandboxExecStage{}, func() {}, Block{
+			What: "this run", Layer: LayerSandbox,
+			Reason: "without bubblewrap a session needs " + sharedMemory + ", and this system has none",
+			Fix:    "install bubblewrap, or mount it: sudo mkdir -p " + sharedMemory + " && sudo mount -t tmpfs -o mode=1777 tmpfs " + sharedMemory,
+		}
+	}
+	for _, p := range append([]string{profile.WorkDir}, resolveScopedPaths(profile)...) {
+		if CanonicalPath(p) == sharedMemory {
+			return sandboxExecStage{}, func() {}, Block{
+				What: "this run", Layer: LayerSandbox,
+				Reason: "without bubblewrap a session has its own " + sharedMemory + ", so what it writes there would be lost",
+				Fix:    "start in a folder inside " + sharedMemory + ", or allow one, instead of all of it; or install bubblewrap",
+			}
+		}
 	}
 	src, err := sandboxExecBinary()
 	if err != nil {
-		return fail(err)
-	}
-	dir, err := os.MkdirTemp("", "aigate-exec-*")
-	if err != nil {
-		return fail(err)
-	}
-	s := sandboxExecStage{src: src, dir: dir, rules: planExecRules(profile)}
-	if err := s.writeFiles(); err != nil {
-		_ = os.RemoveAll(dir)
-		return fail(err)
+		return sandboxExecStage{}, func() {}, fmt.Errorf("stage sandbox exec: %w", err)
 	}
 	alive, release, err := aliveFD()
 	if err != nil {
-		_ = os.RemoveAll(dir)
-		return fail(err)
+		return sandboxExecStage{}, func() {}, fmt.Errorf("stage sandbox exec: %w", err)
 	}
-	s.alive = alive
-	return s, func() {
-		release()
-		_ = os.RemoveAll(dir)
-	}, nil
+	return sandboxExecStage{src: src, alive: alive, rules: planExecRules(profile)}, release, nil
 }
 
-func (s sandboxExecStage) writeFiles() error {
-	data := map[string]string{stageAigate: "", stageHidden: DenyReadMarker()}
-	scripts := map[string]string{stageDenied: denyExecScript}
+// setup makes stageDir. It runs before scope hides $HOME (where aigate may
+// live). Fail-closed: what can't be made stops the run.
+func (s sandboxExecStage) setup(profile domain.SandboxProfile, vals *scriptArgs) string {
+	var steps []string
+	step := func(format string, args ...any) { steps = append(steps, fmt.Sprintf(format, args...)) }
+	file := func(name, content string, mode int) {
+		path := shellQuote(filepath.Join(stageDir, name))
+		step("printf '%%s' %s > %s", vals.ref(content), path)
+		step("chmod %o %s", mode, path)
+	}
+
+	// What the session works with stays, also where it is in shared memory.
+	// The session's own terminals cover /dev/pts later, see terminalsOverride.
+	keep := s.inSharedMemory(profile)
+	if len(keep) > 0 {
+		step("mount --rbind %s /dev/pts", sharedMemory)
+	}
+	step("mount -t tmpfs -o mode=1777 tmpfs %s", sharedMemory)
+	for _, path := range keep {
+		dst, src := vals.ref(path), vals.ref("/dev/pts"+strings.TrimPrefix(path, sharedMemory))
+		step("if [ -d %s ]; then mkdir -p %s; else mkdir -p %s && : > %s; fi", src, dst, vals.ref(filepath.Dir(path)), dst)
+		step("mount --rbind %s %s", src, dst)
+	}
+	if len(keep) > 0 {
+		step("umount -l /dev/pts")
+	}
+
+	step("mkdir %s", stageDir)
+	step("mount -t tmpfs -o mode=755 tmpfs %s", stageDir)
+	step(": > %s", stageAigate)
+	step("mount --bind %s %s", vals.ref(s.src), stageAigate)
+	step("mount -o remount,bind,ro %s", stageAigate)
+	if profile.JudgeSocket != "" {
+		step(": > %s", stageJudge)
+		step("mount --bind %s %s", vals.ref(profile.JudgeSocket), stageJudge)
+	}
+	file(stageHidden, DenyReadMarker(), 0o600)
+	file(stageDenied, denyExecScript, 0o700)
 	for i, l := range s.rules.limited {
 		original := stageOriginal + strconv.Itoa(i)
-		data[original] = ""
-		scripts[stageScript+strconv.Itoa(i)] = l.script(filepath.Join(s.dir, original))
+		file(original, "", 0o600)
+		file(stageScript+strconv.Itoa(i), l.script(filepath.Join(stageDir, original)), 0o700)
 	}
-	for name, content := range data {
-		if err := os.WriteFile(filepath.Join(s.dir, name), []byte(content), 0o600); err != nil {
-			return err
-		}
-	}
-	for name, content := range scripts {
-		if err := os.WriteFile(filepath.Join(s.dir, name), []byte(content), 0o700); err != nil {
-			return err
-		}
-	}
-	return nil
+	return strings.Join(steps, " &&\n") + " || { echo '[aigate] could not prepare the sandbox (" + stageDir + ")' >&2; exit 126; }\n"
 }
 
-// bindScript mounts the binary over the placeholder read-only; it runs before
-// scope hides $HOME (where aigate may live). Fail-closed: no helper, no run.
-func (s sandboxExecStage) bindScript() string {
-	src, dst := shellQuote(s.src), shellQuote(filepath.Join(s.dir, stageAigate))
-	return fmt.Sprintf("mount --bind %s %s && mount -o remount,bind,ro %s || { echo '[aigate] could not prepare the sandbox (mount aigate binary)' >&2; exit 126; }\n", src, dst, dst)
+// inSharedMemory lists what of the session is under /dev/shm, real paths,
+// without what is in a folder listed already.
+func (s sandboxExecStage) inSharedMemory(profile domain.SandboxProfile) (keep []string) {
+	paths := append([]string{profile.WorkDir, s.src, profile.JudgeSocket}, resolveScopedPaths(profile)...)
+	if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, home)
+	}
+	for i, p := range paths {
+		if p != "" {
+			paths[i] = CanonicalPath(p)
+		}
+	}
+	slices.Sort(paths) // a folder comes before what is in it
+	for _, p := range paths {
+		if p != sharedMemory && underAny(p, []string{sharedMemory}) && !underAny(p, keep) {
+			keep = append(keep, p)
+		}
+	}
+	return keep
 }
 
 // execAsCommand is the last line of every setup script: back into the working
@@ -332,7 +371,7 @@ func (s sandboxExecStage) execAsCommand(profile domain.SandboxProfile, cmd strin
 	if profile.WorkDir != "" {
 		fmt.Fprintf(&sb, "cd %s || exit 126\n", shellQuote(profile.WorkDir))
 	}
-	fmt.Fprintf(&sb, "exec %s %s %s %d %s %s", shellQuote(filepath.Join(s.dir, stageAigate)), SandboxExecArg, optAlive, s.alive, optStage, shellQuote(s.dir))
+	fmt.Fprintf(&sb, "exec %s %s %s %d", stageAigate, SandboxExecArg, optAlive, s.alive)
 	paths, _ := resolvePatterns(profile.Config.DenyRead, profile.WorkDir)
 	for _, p := range paths {
 		fmt.Fprintf(&sb, " %s %s", optHide, vals.ref(p))
@@ -351,9 +390,9 @@ func (s sandboxExecStage) execAsCommand(profile domain.SandboxProfile, cmd strin
 // point DNS at it, and with allow_net install the firewall. Without allow_net
 // every host is reachable, but the host's loopback and abstract sockets
 // still aren't (own namespace, --disable-host-loopback).
-func writeNetSetup(sb *strings.Builder, allowNet []string, ipv6Enabled bool, stage sandboxExecStage, vals *scriptArgs) {
+func writeNetSetup(sb *strings.Builder, allowNet []string, ipv6Enabled bool, vals *scriptArgs) {
 	writeWaitForTap0(sb)
-	writeResolvConf(sb, ipv6Enabled, stage)
+	writeResolvConf(sb, ipv6Enabled)
 	if len(allowNet) > 0 {
 		// Debian keeps iptables in sbin; prefer the nf_tables variant (legacy
 		// needs kernel modules a normal user can't load).

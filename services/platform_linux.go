@@ -3,7 +3,6 @@
 package services
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io"
 	"net"
@@ -231,7 +230,7 @@ func (p *LinuxPlatform) runUnshare(profile domain.SandboxProfile, cmd string, ar
 	// Ensure inherited mounts are private so bind mounts work in all environments.
 	// Modern unshare --mount does this (util-linux 2.27+), but be explicit for safety.
 	sb.WriteString("mount --make-rprivate / 2>/dev/null || true\n")
-	sb.WriteString(stage.bindScript())
+	sb.WriteString(stage.setup(profile, vals))
 	sb.WriteString(buildPolicyFile(profile, vals))
 	sb.WriteString(buildScopeOverrides(profile, vals))
 	sb.WriteString(buildConfigDirOverride(vals))
@@ -354,8 +353,6 @@ func (p *LinuxPlatform) runWithNetFilter(profile domain.SandboxProfile, cmd stri
 // slirp4netns and the sandbox end once alive (see aliveFD) does: this script's
 // own cleanup doesn't run when a signal ends it or aigate.
 func buildOrchestrationScript(innerScript string, ipv6Enabled bool, alive int) string {
-	encoded := base64.StdEncoding.EncodeToString([]byte("rm -f \"$0\"\n" + innerScript))
-
 	var sb strings.Builder
 
 	// Ctrl+C is for the command. The script goes on waiting for it.
@@ -365,13 +362,9 @@ func buildOrchestrationScript(innerScript string, ipv6Enabled bool, alive int) s
 	// POSIX non-interactive shells redirect background jobs' stdin from /dev/null.
 	sb.WriteString("exec 3<&0\n")
 
-	// Write the inner script to a temp file (avoids all quoting issues). It
-	// removes itself.
-	sb.WriteString("_AIGATE_INNER=$(mktemp /tmp/.aigate-inner-XXXXXX)\n")
-	fmt.Fprintf(&sb, "printf '%%s' '%s' | base64 -d > \"$_AIGATE_INNER\"\n", encoded)
-
 	// Start the sandbox in a new net/mount/pid namespace (background, stdin from fd 3).
-	sb.WriteString("unshare --net --mount --pid --fork -- sh \"$_AIGATE_INNER\" \"$@\" <&3 &\n")
+	// The script is an argument: in a file, another session could change it.
+	fmt.Fprintf(&sb, "unshare --net --mount --pid --fork -- sh -c %s sh \"$@\" <&3 &\n", shellQuote(innerScript))
 	sb.WriteString("_SANDBOX_PID=$!\n")
 	sb.WriteString("exec 3<&-\n")
 
@@ -407,8 +400,8 @@ func writeWaitForTap0(sb *strings.Builder) {
 // writeResolvConf points the sandbox's /etc/resolv.conf at the slirp4netns
 // DNS forwarder(s). When ipv6Enabled is true, fd00::3 is added so v6-only
 // hostnames resolve from inside the sandbox.
-func writeResolvConf(sb *strings.Builder, ipv6Enabled bool, stage sandboxExecStage) {
-	file := shellQuote(filepath.Join(stage.dir, "resolv.conf"))
+func writeResolvConf(sb *strings.Builder, ipv6Enabled bool) {
+	file := stageDir + "/resolv.conf"
 	fmt.Fprintf(sb, "echo 'nameserver 10.0.2.3' > %s\n", file)
 	if ipv6Enabled {
 		fmt.Fprintf(sb, "echo 'nameserver fd00::3' >> %s\n", file)
@@ -505,8 +498,8 @@ func buildNetFilterScript(allowNetHosts []string, ipv6Enabled bool, profile doma
 	// "fatal library error, lookup self".
 	sb.WriteString("mount -t proc proc /proc\n")
 
-	sb.WriteString(stage.bindScript())
-	writeNetSetup(&sb, allowNetHosts, ipv6Enabled, stage, vals)
+	sb.WriteString(stage.setup(profile, vals))
+	writeNetSetup(&sb, allowNetHosts, ipv6Enabled, vals)
 
 	// deny_read and deny_exec come last, in the final step: they may be about
 	// programs this script uses.
@@ -566,9 +559,8 @@ func buildScopeOverrides(profile domain.SandboxProfile, vals *scriptArgs) string
 	}
 
 	var sb strings.Builder
-	sb.WriteString("_scope_stage=$(mktemp -d /tmp/.aigate-scope-XXXXXX)\n")
 	fmt.Fprintf(&sb,
-		"if ! { mount --rbind %s \"$_scope_stage\" && mount -t tmpfs tmpfs %s; }; then echo '[aigate] failed to enforce allowed_paths scope' >&2; exit 125; fi\n",
+		"if ! { mkdir "+stageHome+" && mount --rbind %s "+stageHome+" && mount -t tmpfs tmpfs %s; }; then echo '[aigate] failed to enforce allowed_paths scope' >&2; exit 125; fi\n",
 		vals.ref(home), vals.ref(home))
 
 	// Breadcrumb explaining why home appears mostly empty (mirrors the bwrap
@@ -581,7 +573,7 @@ func buildScopeOverrides(profile domain.SandboxProfile, vals *scriptArgs) string
 		if relErr != nil || strings.HasPrefix(rel, "..") {
 			return // outside home: unaffected by the home tmpfs
 		}
-		src, dst := `"$_scope_stage"/`+vals.ref(rel), vals.ref(path)
+		src, dst := stageHome+"/"+vals.ref(rel), vals.ref(path)
 		if isDir {
 			fmt.Fprintf(&sb, "{ mkdir -p %s && mount --bind %s %s; } 2>/dev/null || true\n", dst, src, dst)
 		} else {
@@ -599,7 +591,7 @@ func buildScopeOverrides(profile domain.SandboxProfile, vals *scriptArgs) string
 		}
 		rebind(path, info.IsDir())
 	}
-	sb.WriteString("umount -l \"$_scope_stage\" 2>/dev/null; rmdir \"$_scope_stage\" 2>/dev/null || true\n")
+	sb.WriteString("umount -l " + stageHome + " || { echo '[aigate] failed to enforce allowed_paths scope' >&2; exit 125; }\n")
 	return sb.String()
 }
 
