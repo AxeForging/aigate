@@ -389,11 +389,13 @@ func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
 	in := []string{
 		"jwt " + jwt + " end", "tool --api-key " + val + " run", "API_KEY=" + val, `{"password": "` + pw + `"}`,
 		"postgres://user:" + pw + "@host/db", "redis://:" + pw + "@cache:6379", "TOKEN=\x1b[32m" + val[:9] + "\x1b[1m" + val[9:] + "\x1b[0m ok",
+		"run --api-key s3cretvalue9XkQ next", "password: correcthorse", "password: string",
 		"--token-limit 4096", "API_KEY=$API_KEY", "token = getToken()", "git@github.com:org/repo", "http://localhost:3000/@fs/a@b",
 	}
 	want := []string{
 		"jwt eyJ*** end", "tool --api-key *** run", "API_KEY=***", `{"password": "***"}`,
 		"postgres://user:***@host/db", "redis://:***@cache:6379", "TOKEN=\x1b[32m***\x1b[1m\x1b[0m ok",
+		"run --api-key *** next", "password: ***", "password: string",
 		"--token-limit 4096", "API_KEY=$API_KEY", "token = getToken()", "git@github.com:org/repo", "http://localhost:3000/@fs/a@b",
 	}
 	work := t.TempDir()

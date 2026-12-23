@@ -19,7 +19,11 @@ func newLineView(raw []byte) lineView {
 	for i := 0; i < len(raw); {
 		c, n := raw[i], 1
 		if c == 0x1b {
-			if size, looks := escapeCode(raw[i:]); size > 0 {
+			size, looks := escapeCode(raw[i:])
+			if size < 0 {
+				break // a code cut short prints nothing yet
+			}
+			if size > 0 {
 				if looks == 0 {
 					i += size
 					continue

@@ -50,7 +50,7 @@ var builtinPresets = map[string]struct {
 // finderPresets need more than a pattern and a prefix: bearer is written in any
 // capitalization, a jwt may outgrow maskMaxHold, the others judge the value.
 var finderPresets = map[string]struct {
-	find  func(line []byte) []maskSpan
+	find  func(line []byte, at linePlace) []maskSpan
 	hints []string
 }{
 	// Generic Bearer token in headers/logs
@@ -67,11 +67,11 @@ var findBearerToken = findRegexp(regexp.MustCompile(`(?i)Bearer [A-Za-z0-9._\-]{
 
 // findBearer looks for the word first: a pattern that ignores case has no
 // literal to skip ahead to and is slow on long lines.
-func findBearer(line []byte) []maskSpan {
+func findBearer(line []byte, at linePlace) []maskSpan {
 	word := []byte("bearer ")
 	for i := 0; i+len(word) <= len(line); i++ {
 		if line[i]|0x20 == 'b' && bytes.EqualFold(line[i:i+len(word)], word) {
-			return findBearerToken(line)
+			return findBearerToken(line, at)
 		}
 	}
 	return nil
@@ -94,7 +94,7 @@ func BuiltinPresetNames() []string {
 }
 
 type maskRule struct {
-	find  func(line []byte) []maskSpan
+	find  func(line []byte, at linePlace) []maskSpan
 	hints [][]byte // empty: always run find
 	raw   bool     // custom patterns see escape codes too, as they always have
 }
@@ -107,8 +107,8 @@ type maskSpan struct {
 }
 
 // findRegexp hides each match of re except its first showPrefix bytes.
-func findRegexp(re *regexp.Regexp, showPrefix int, more func(byte) bool) func([]byte) []maskSpan {
-	return func(line []byte) []maskSpan {
+func findRegexp(re *regexp.Regexp, showPrefix int, more func(byte) bool) func([]byte, linePlace) []maskSpan {
+	return func(line []byte, _ linePlace) []maskSpan {
 		var spans []maskSpan
 		for _, loc := range re.FindAllIndex(line, -1) {
 			s := maskSpan{start: loc[0], end: loc[1], hide: loc[0], hideEnd: loc[1], more: more}
@@ -134,6 +134,7 @@ type MaskingWriter struct {
 	mu    sync.Mutex
 	buf   []byte
 	more  func(b byte) bool // set while the secret masked last may still be going on
+	shown []byte            // text of the current line that is out already, up to maxPairStart
 	timer *time.Timer
 }
 
@@ -234,13 +235,24 @@ func (m *MaskingWriter) emit(n int) error {
 	if n <= 0 {
 		return nil
 	}
-	masked, more := m.redact(m.buf[:n])
+	cut := n < len(m.buf) && m.buf[n-1] != '\n'
+	masked, more := m.redact(m.buf[:n], linePlace{before: m.shown, cut: cut})
+	m.remember(m.buf[:n])
 	if m.more = more; n < len(m.buf) {
 		m.more = nil // what follows is here already and wasn't part of it
 	}
 	_, err := m.out.Write(masked)
 	m.buf = append(m.buf[:0], m.buf[n:]...)
 	return err
+}
+
+// remember keeps the start of the current line for rules that depend on it.
+func (m *MaskingWriter) remember(out []byte) {
+	text := newLineView(out).text
+	if i := bytes.LastIndexByte(text, '\n'); i >= 0 {
+		m.shown, text = m.shown[:0], text[i+1:]
+	}
+	m.shown = append(m.shown, text[:min(len(text), maxPairStart-len(m.shown))]...)
 }
 
 // dropRest removes the rest of a secret whose start was already shown as ***,
@@ -286,7 +298,7 @@ func (m *MaskingWriter) safeSplit() int {
 		if rule.raw {
 			v = lineView{raw: m.buf, text: m.buf}
 		}
-		for _, s := range rule.spans(v.text) {
+		for _, s := range rule.spans(v.text, linePlace{before: m.shown}) {
 			matches = append(matches, [2]int{v.rawStart(s.start), v.rawEnd(s.end)})
 		}
 	}
@@ -348,14 +360,14 @@ func isMaskSeparator(b byte) bool { return b <= ' ' || b == 0x7f }
 
 // redact returns line with every secret hidden, and which bytes would continue
 // a secret that reaches the line's end (nil when none does).
-func (m *MaskingWriter) redact(line []byte) (masked []byte, more func(byte) bool) {
+func (m *MaskingWriter) redact(line []byte, at linePlace) (masked []byte, more func(byte) bool) {
 	view := newLineView(line)
 	for _, rule := range m.rules {
 		v := view
 		if rule.raw {
 			v = lineView{raw: view.raw, text: view.raw}
 		}
-		spans := rule.spans(v.text)
+		spans := rule.spans(v.text, at)
 		if len(spans) == 0 {
 			continue
 		}
@@ -367,11 +379,11 @@ func (m *MaskingWriter) redact(line []byte) (masked []byte, more func(byte) bool
 	return view.raw, more
 }
 
-func (r maskRule) spans(text []byte) []maskSpan {
+func (r maskRule) spans(text []byte, at linePlace) []maskSpan {
 	if !r.mayMatch(text) {
 		return nil
 	}
-	return r.find(text)
+	return r.find(text, at)
 }
 
 // mayMatch is a cheap prefilter: without any hint literal in the line the

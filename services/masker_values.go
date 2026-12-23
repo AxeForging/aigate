@@ -15,14 +15,14 @@ import (
 var addressRe = regexp.MustCompile("://[^\\s/?#:@\"'`<>\\\\]*:([^\\s/?#\"'`<>\\\\]+)@")
 
 // findURLPasswords finds PASSWORD in scheme://user:PASSWORD@host.
-func findURLPasswords(line []byte) []maskSpan {
+func findURLPasswords(line []byte, _ linePlace) []maskSpan {
 	var spans []maskSpan
 	for _, m := range addressRe.FindAllSubmatchIndex(line, -1) {
 		digest := line[m[1]:]
 		if bytes.HasPrefix(digest, []byte("sha256:")) || bytes.HasPrefix(digest, []byte("sha512:")) {
 			continue // docker://image:tag@sha256:…
 		}
-		if isPlaceholder(string(line[m[2]:m[3]]), false) {
+		if standsForSecret(string(line[m[2]:m[3]]), false) {
 			continue
 		}
 		spans = append(spans, maskSpan{start: m[0], end: m[1], hide: m[2], hideEnd: m[3]})
@@ -33,7 +33,7 @@ func findURLPasswords(line []byte) []maskSpan {
 // findNamedSecrets finds VALUE in --api-key VALUE, --token=VALUE,
 // API_KEY=VALUE, "password": "VALUE" and the like. It walks the line once,
 // looking at each word's ending, so a long line costs no more than its length.
-func findNamedSecrets(line []byte) []maskSpan {
+func findNamedSecrets(line []byte, at linePlace) []maskSpan {
 	var spans []maskSpan
 	for i := 0; i < len(line); {
 		if !isNameByte(line[i]) {
@@ -48,7 +48,7 @@ func findNamedSecrets(line []byte) []maskSpan {
 		if kind == notSecret {
 			continue
 		}
-		if s, ok := valueAfterName(line, start, i, kind); ok {
+		if s, ok := valueAfterName(line, start, i, kind, at); ok {
 			spans = append(spans, s)
 			i = s.hideEnd
 		}
@@ -96,7 +96,7 @@ func classifyName(word []byte) nameKind {
 	}
 	joined := dashes.Replace(low)
 	switch {
-	case hasAnySuffix(joined, passwordNames):
+	case hasAnySuffix(joined, passwordNames) && !strings.HasSuffix(joined, "nopasswd"): // sudoers
 		return passwordName
 	case hasAnySuffix(joined, secretNames) && !hasAnySuffix(joined, harmlessNames):
 		return secretName
@@ -115,9 +115,9 @@ func hasAnySuffix(s string, suffixes []string) bool {
 
 // valueAfterName reads what follows the name line[start:end] and reports the
 // span to hide when it is a secret.
-func valueAfterName(line []byte, start, end int, kind nameKind) (maskSpan, bool) {
+func valueAfterName(line []byte, start, end int, kind nameKind, at linePlace) (maskSpan, bool) {
 	name := line[start:end]
-	flag := name[0] == '-'
+	flag := name[0] == '-' && (start == 0 || line[start-1] <= ' ' || strings.IndexByte("\"'`[(,", line[start-1]) >= 0)
 	env := !flag && bytes.Equal(name, bytes.ToUpper(name)) ||
 		flag && name[len(name)-1] < 'a' && bytes.Equal(name, bytes.ToUpper(name)) // "-API_KEY=" in a diff
 
@@ -156,17 +156,29 @@ func valueAfterName(line []byte, start, end int, kind nameKind) (maskSpan, bool)
 	if next < len(line) && line[next] == '=' && classifyName(line[from:next]) != notSecret {
 		return maskSpan{}, false // token=token=…: the next name decides
 	}
+	if string(name) == "token" && bytes.Contains(line[max(0, start-256):start], []byte("pkcs11:")) {
+		return maskSpan{}, false // a smart card's label
+	}
 	head := line[:min(len(line), from+judgedBytes)]
 	v := readValue(head, from)
 	if v.start == v.end {
 		return maskSpan{}, false
 	}
+	pairEnd, ends := at.afterPair(line, v)
+	selfField := hasAnySuffix(string(line[max(0, start-5):start]), []string{"self.", "this."}) // self.token = token
 	c := valueContext{
 		password: kind == passwordName,
 		quoted:   v.quote != "",
-		literal:  !spaced && (env || flag),
-		flag:     flagWord,
+		literal:  !spaced && (env || start > 0 && (line[start-1] == '?' || line[start-1] == '&')), // or ?token=x in a URL
+		flag:     flag && !inQuotes && !spaced || flagWord && sep == end+1,
+		prose:    flagWord,
 		open:     !spaced,
+		alone:    ends && !selfField && (at.startsPair(line[:start]) || kind == passwordName),
+		cutOff:   v.quote != "" && v.end == len(line),
+		comma:    v.end < len(line) && line[v.end] == ',',
+	}
+	if !c.quoted && !c.alone {
+		c.call = c.comma || v.end < len(line) && line[v.end] == ')' || bytes.IndexByte(line[:start], '(') >= 0
 	}
 	if !c.isSecret(string(line[v.start:v.end])) {
 		return maskSpan{}, false
@@ -179,8 +191,61 @@ func valueAfterName(line []byte, start, end int, kind nameKind) (maskSpan, bool)
 		q := v.quote[len(v.quote)-1]
 		more = func(b byte) bool { return b != q && b >= ' ' }
 	}
-	return maskSpan{start: start, end: v.end, hide: v.start, hideEnd: v.end, more: more}, true
+	if !c.alone || len(head) < len(line) {
+		pairEnd = v.end
+	}
+	return maskSpan{start: start, end: pairEnd, hide: v.start, hideEnd: v.end, more: more}, true
 }
+
+// linePlace is what a finder can't see in the text it gets.
+type linePlace struct {
+	before []byte // text of the same line that was shown already
+	cut    bool   // the line goes on after this text
+}
+
+// pairStartRe matches what may stand before the name when a line is just one
+// name and value: indent, a list dash or diff sign, a key path, "export", and
+// the file name or line number that grep and editors put in front.
+var pairStartRe = regexp.MustCompile("^(?:[^\\s:]+:(?:\\d+[:-])?|[\\w.-]+\\s+\\||\\s*\\d+[\\t:→|])?[\\s+*>-]*(?:(?:export|set|setx|declare -x|ENV|ARG)\\s+)?[\"'`]?(?:\\$env:|(?:[\\w-]+\\.)*)$")
+
+const maxPairStart = 160
+
+func (at linePlace) startsPair(before []byte) bool {
+	if i := bytes.LastIndexByte(before, '\n'); i >= 0 { // a cursor move
+		before = before[i+1:]
+	} else if len(at.before) > 0 {
+		before = append(append([]byte{}, at.before...), before...)
+	}
+	return len(before) < maxPairStart && pairStartRe.Match(before)
+}
+
+// afterPair reports whether nothing but a comma or a comment follows v, and
+// where that became clear.
+func (at linePlace) afterPair(line []byte, v rawValue) (end int, ok bool) {
+	i := v.end
+	if v.quote != "" {
+		if !bytes.HasPrefix(line[i:], []byte(v.quote)) {
+			return i, i == len(line) && !at.cut // the rest is still to come
+		}
+		i += len(v.quote)
+	}
+	value := i
+	if i < len(line) && line[i] == ',' {
+		i++
+	}
+	i = skipBlanks(line, i)
+	switch {
+	case i == len(line):
+		return i, !at.cut
+	case line[i] == '\n' || line[i] == '\r':
+		return i + 1, true
+	case i > value && (line[i] == '#' || bytes.HasPrefix(line[i:], []byte("//"))):
+		return i + 1, true
+	}
+	return i, false
+}
+
+func hasDigit(s string) bool { return strings.ContainsAny(s, "0123456789") }
 
 func hasAnyPrefix(b []byte, prefixes ...string) bool {
 	for _, p := range prefixes {
@@ -255,29 +320,46 @@ func readValue(line []byte, from int) rawValue {
 type valueContext struct {
 	password bool
 	quoted   bool
-	literal  bool // API_KEY=x, --token=x: always a value, even a plain word
-	flag     bool // --token x: in help text x is a type or the next word
+	flag     bool // --token x, --token=x: a value whatever it looks like
+	prose    bool // no = or : in between, so the next word may be text about the flag
+	literal  bool // API_KEY=x: a value, even a plain word
 	open     bool // name=x without spaces
+	alone    bool // the line is just this pair, or ends with a password
+	comma    bool // a comma follows
+	cutOff   bool // the closing quote is still to come
+	call     bool // an argument: login(user, password=pw)
 }
 
 func (c valueContext) isSecret(v string) bool {
-	if len(v) < 4 || isPlaceholder(v, !c.quoted) || isLocation(v) {
+	if standsForSecret(v, !c.quoted) {
 		return false
-	}
-	if !c.quoted && (isCode(v) || shortHexRe.MatchString(v)) {
-		return false
-	}
-	if allDigits([]byte(v)) {
-		return c.password && len(v) >= 6
 	}
 	if strings.ContainsAny(v, " \t") { // only a quoted value has them: prose, unless it was typed as a password
-		return c.password && (c.literal || c.flag)
+		return c.password && (c.literal || c.flag || c.alone && !mentionsProse(v, c.cutOff))
+	}
+	if c.flag {
+		if c.prose && (v[0] == '-' || !c.quoted && proseWords[strings.ToLower(v)]) || buildSecretRe.MatchString(v) {
+			return false // another flag, text about the flag, docker build --secret id=…
+		}
+		return !isLocation(v) && (c.quoted || v[len(v)-1] != '(')
+	}
+	if len(v) == 1 && !c.password { // <a accesskey="n">
+		return false
+	}
+	if isLocation(v) || !c.quoted && (isCode(v) || shortHexRe.MatchString(v)) {
+		return false
+	}
+	if allDigits([]byte(strings.TrimPrefix(v, "-"))) { // token: 4096 is a count
+		return c.password && (c.alone || c.literal) || len(v) >= 6 && (c.password || c.alone || c.literal)
 	}
 	if c.literal {
 		return true
 	}
-	if classifyName([]byte(v)) != notSecret {
-		return false // named after a secret: PrivateKey: testRSA2048PrivateKey
+	if classifyName([]byte(v)) != notSecret && (!c.alone || c.comma) && !c.quoted {
+		return false // named after a secret: PrivateKey: testRSA2048PrivateKey,
+	}
+	if c.alone || c.quoted || c.open && !c.call {
+		return true
 	}
 	if !c.quoted && !c.password && strings.ContainsAny(v, "(){}") {
 		return false // code in minified scripts
@@ -285,19 +367,44 @@ func (c valueContext) isSecret(v string) bool {
 	if c.password {
 		return len(v) >= 6 && (hasDigitAndLetter(v) || strings.ContainsAny(v[1:len(v)-1], "!@#$%^&*~+"))
 	}
-	if c.quoted || c.flag || c.open {
+	if c.open || c.prose {
 		return len(v) >= 8 && looksGenerated(v)
 	}
 	return len(v) >= 16 && looksGenerated(v)
 }
 
-// secretWords are the words documentation uses where a value goes.
-var secretWords = wordSet(`a an the my your our some this that new old
-	access api app auth bearer client service private public secret shared signing master admin user root db database
-	key keys token tokens secret secrets password passwd pass passphrase credential credentials id name value
-	here placeholder example sample dummy fake test change changeme me replace insert enter with todo tbd redacted hidden masked
-	string str text int integer number bool boolean bytes object any type
-	true false yes no on off none null nil undefined empty optional required auto default unset disabled enabled`)
+// mentionsProse reports a sentence, not a passphrase of several words.
+func mentionsProse(v string, cutOff bool) bool {
+	words := strings.Fields(strings.ToLower(v))
+	if cutOff && len(words) > 0 {
+		words = words[:len(words)-1] // "the" may become "theory"
+	}
+	return slices.ContainsFunc(words, func(w string) bool {
+		w = strings.Trim(w, ".,:;!?")
+		return proseWords[w] || nameWords[w] || standInWords[w]
+	})
+}
+
+var buildSecretRe = regexp.MustCompile(`^(?:id|type|src|source|env)=`)
+
+var (
+	// noValues are types and states: password: string, token: expired.
+	noValues = wordSet(`string str text int integer number bool boolean byte bytes object any type char varchar securestring secretstr tuple list dict
+		true false yes no on off none null nil undefined empty optional required auto default unset disabled enabled
+		hidden masked redacted missing unknown invalid valid expired revoked present configured set found ok
+		read write value files compat include omit same-origin`)  // id-token: write, passwd: files, credentials: include
+	// nameWords are the words documentation builds a stand-in from, given one
+	// of standInWords: your-api-key-here.
+	nameWords = wordSet(`a an the my our some this that new
+		access api app auth bearer client service private public secret shared signing master admin user root db database
+		key keys token tokens secrets password passwd pass passphrase credential credentials id name value with me test`)
+	standInWords = wordSet(`your here placeholder example sample insert enter replace todo tbd`)
+	// proseWords follow a flag in text about it: the --password flag is …
+	proseWords = wordSet(`flag flags option options parameter argument value values and or nor but is are was were be been has have had
+		to for from with without in into on at of by as if when while where which that this then than so not isn't doesn't
+		must should can could may might will would does did do instead only also either both via using a an the it its
+		because before after unless until except`)
+)
 
 func wordSet(words string) map[string]bool {
 	set := map[string]bool{}
@@ -309,52 +416,64 @@ func wordSet(words string) map[string]bool {
 
 var (
 	// $NAME, $NAME/x, $env:NAME, %NAME%, %s, %[1]s
-	referenceRe = regexp.MustCompile(`^(?:\$(?:env:)?[A-Za-z_]\w*(?:/.*)?|%\w+%|%[-+#0-9.]*[a-zA-Z]|%\[\d+\][a-z].*)$`)
-	wordRe      = regexp.MustCompile(`[A-Z]+[a-z0-9]*|[a-z0-9]+`)
+	referenceRe = regexp.MustCompile(`^(?:\$(?:env:)?[A-Za-z_]\w*(?:/.*)?|%\w+%|\\[SswWd][+*]?|!\d|\$[\d@*#?]|%[-+#0-9.]*[a-zA-Z]|%\[\d+\][a-z].*)$`)
+	// {crypt}…, {SSHA}…: a hash, not a template
+	hashSchemeRe = regexp.MustCompile(`^\{[A-Za-z0-9-]+\}.`)
+	wordRe       = regexp.MustCompile(`[A-Z]+[a-z0-9]*|[a-z0-9]+`)
 )
 
-// isPlaceholder reports values that stand for a secret instead of being one:
-// $TOKEN, ${{ secrets.X }}, <your-key>, xxxx, sk-***, your-api-key-here.
-func isPlaceholder(v string, bare bool) bool {
-	if strings.Contains(v, "${") || strings.Contains(v, "$(") || strings.Contains(v, "{{") || strings.HasPrefix(v, "...") || strings.HasPrefix(v, "&lt;") {
+// standsForSecret reports values that are not one themselves: $TOKEN,
+// ${{ secrets.X }}, <your-key>, xxxx, sk-***, your-api-key-here, PASSWORD,
+// string.
+func standsForSecret(v string, bare bool) bool {
+	if strings.Contains(v, "${") || strings.Contains(v, "$(") || strings.Contains(v, "{{") || hasAnyPrefix([]byte(v), "...", "…", "&lt;", "&#x3C;", "&#60;") {
 		return true
 	}
-	if v[0] == '<' || (v[0] == '{' || v[0] == '[') && (bare || v[len(v)-1] == v[0]+2) || referenceRe.MatchString(v) {
+	if v[0] == '<' || (v[0] == '{' && !hashSchemeRe.MatchString(v) || v[0] == '[') && (bare || v[len(v)-1] == v[0]+2) || referenceRe.MatchString(v) {
 		return true
 	}
-	if strings.Trim(v, v[:1]) == "" && strings.Contains("xX*.•-_", v[:1]) {
+	if strings.Trim(v, v[:1]) == "" && strings.Contains("xX*.•-_|", v[:1]) || strings.Trim(v, "\\|>&=!?:,;.-+/(){}[]#@^") == "" && len(v) < 4 {
 		return true
 	}
 	if strings.HasSuffix(v, "***") && len(v) <= 12 {
 		return true // another preset was here first
 	}
+	if noValues[strings.ToLower(strings.Trim(v, "&*?!):"))] {
+		return true
+	}
+	standIn := strings.ToUpper(v) == v // --password PASSWORD
+	if standIn && strings.Contains(v, "_") && !hasDigit(v) && (classifyName([]byte(v)) != notSecret || strings.HasPrefix(v, "PASSWORD_")) {
+		return true // --passphrase HW_PASSPHRASE
+	}
 	rest, words := v, 0
 	for loc := wordRe.FindStringIndex(rest); loc != nil && words < 16; loc = wordRe.FindStringIndex(rest) {
-		if !secretWords[strings.ToLower(rest[loc[0]:loc[1]])] {
+		w := strings.ToLower(rest[loc[0]:loc[1]])
+		if standInWords[w] {
+			standIn = true
+		} else if !nameWords[w] {
 			return false
 		}
 		rest, words = rest[loc[1]:], words+1
 	}
-	return words > 0
+	return standIn && words > 0
 }
 
 var (
-	fileRe = regexp.MustCompile(`\.[a-z]{1,5}\d?$`)
+	fileRe = regexp.MustCompile(`\.(?:txt|json|ya?ml|toml|env|conf|cfg|ini|pem|key|crt|pub|p12|pfx|jks|gpg|enc|go|py|[jt]sx?|sh|md)$`)
+	// ~/x, ./x, C:\x, /run/secrets/x
+	pathRe = regexp.MustCompile(`^(?:~/|\.{1,2}/|[A-Za-z]:\\|/[\w.-]+/)`)
 	dateRe = regexp.MustCompile(`^\d{4}-\d\d-\d\d`)
+	// "jsonwebtoken": "^9.0.2" in package.json
+	versionRe = regexp.MustCompile(`^[\^~>=v]*\d+\.\d+\.\d+(?:[-+][\w.]+)?$`)
 )
 
-// isLocation reports paths, addresses and dates.
+// isLocation reports paths, addresses, dates and versions.
 func isLocation(v string) bool {
-	if strings.Contains(v, "://") || strings.HasPrefix(v, "arn:") || dateRe.MatchString(v) {
+	if strings.Contains(v, "://") || strings.HasPrefix(v, "arn:") || dateRe.MatchString(v) || versionRe.MatchString(v) {
 		return true
 	}
-	if strings.HasPrefix(v, "~/") || strings.HasPrefix(v, "./") || strings.HasPrefix(v, "../") || len(v) > 2 && v[1:3] == `:\` {
-		return true
-	}
-	if v[0] == '/' { // base64 may start with a slash too
-		return !looksGenerated(v)
-	}
-	return fileRe.MatchString(v) && isWordy(v)
+	// base64 may start with a slash too
+	return pathRe.MatchString(v) && (v[0] != '/' || !looksGenerated(v)) || fileRe.MatchString(v) && isWordy(v)
 }
 
 // settings.API_KEY, self.token, tokens[0], getToken(), hmac.New(…
@@ -387,7 +506,7 @@ func looksGenerated(v string) bool {
 
 var (
 	codedByteRe = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
-	shortHexRe  = regexp.MustCompile(`^0x[0-9A-Fa-f]{1,8}$`)
+	shortHexRe  = regexp.MustCompile(`^-?0x[0-9A-Fa-f]{1,8}$`)
 )
 
 // manyCaseChanges spots random mixed-case text with few digits: words keep one

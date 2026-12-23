@@ -63,6 +63,48 @@ func secretCases() []maskCase {
 		{"connection string", "AccountName=a;AccountKey=" + v + "==;EndpointSuffix=b", "AccountName=a;AccountKey=***;EndpointSuffix=b"},
 		{"several on a line", "API_KEY=" + v + " DB_PASSWORD=" + pw, "API_KEY=*** DB_PASSWORD=***"},
 
+		// an explicit flag: whatever the value looks like
+		{"flag, few digits", "run --api-key s3cretvalue9XkQ next", "run --api-key *** next"},
+		{"flag, plain word", "run --password correcthorse next", "run --password *** next"},
+		{"flag, short", "run --token=abc --secret xyz", "run --token=*** --secret ***"},
+		{"flag, only digits", "run --password 1234", "run --password ***"},
+		{"flag, weak password", "mysql --password=admin -h db", "mysql --password=*** -h db"},
+		{"flag, dotted", "run --password my.pass", "run --password ***"},
+		{"flag, before another flag", "run --api-key abc --token-limit 9", "run --api-key *** --token-limit 9"},
+		// a line that is just the pair: a plain word too
+		{"pair", "password: correcthorse", "password: ***"},
+		{"pair, =", "password=correcthorse", "password=***"},
+		{"pair, spaced =", "secret = correcthorse", "secret = ***"},
+		{"pair, indented and quoted", `    password: "correcthorse"`, `    password: "***"`},
+		{"pair, json", `  "password": "correcthorse",`, `  "password": "***",`},
+		{"pair, list dash", "- password: correcthorse", "- password: ***"},
+		{"pair, comma", "  password: correcthorse,", "  password: ***,"},
+		{"pair, comment", "password: correcthorse   # the old one", "password: ***   # the old one"},
+		{"pair, // comment", "token: correcthorse // the old one", "token: *** // the old one"},
+		{"pair, export", "export db_password=correcthorse", "export db_password=***"},
+		{"pair, key path", "spring.datasource.password=correcthorse", "spring.datasource.password=***"},
+		{"pair, from grep", "conf/app.yml:12:  password: correcthorse", "conf/app.yml:12:  password: ***"},
+		{"pair, numbered", "    12\tpassword: correcthorse", "    12\tpassword: ***"},
+		{"pair, diff", "+  password: correcthorse", "+  password: ***"},
+		{"pair, weak password", "password: admin", "password: ***"},
+		{"pair, one word", "password: mysecretpassword", "password: ***"},
+		{"pair, short", "password: abc", "password: ***"},
+		{"pair, token", "Token: correcthorse", "Token: ***"},
+		{"pair, api_key", "api_key: correcthorse", "api_key: ***"},
+		{"pair, credential", "credential=correcthorse", "credential=***"},
+		{"pair, kubernetes", "secret: my-app-secret-v2", "secret: ***"},
+		{"pair, coloured", "\x1b[34mpassword\x1b[0m: \x1b[32mcorrecthorse\x1b[0m", "\x1b[34mpassword\x1b[0m: \x1b[32m***\x1b[0m"},
+		{"pair, drawn on a screen", "\x1b[5;3Hpassword: correcthorse\x1b[6;3Huser: bob", "\x1b[5;3Hpassword: ***\x1b[6;3Huser: bob"},
+		{"password at the end", "Generated admin password: correcthorse", "Generated admin password: ***"},
+		{"password between other pairs", "host=db password=correcthorse user=bob", "host=db password=*** user=bob"},
+		{"passphrase of several words", `password: "correct horse battery"`, `password: "***"`},
+		{"json on one line", `{"api_key":"correcthorse","user":"bob"}`, `{"api_key":"***","user":"bob"}`},
+		{"quoted argument", `connect(token="correcthorse")`, `connect(token="***")`},
+		{"key=value log line", "level=info token=correcthorse user=bob", "level=info token=*** user=bob"},
+		{"URL query", "GET /x?token=vykt2ROfu9&page=2", "GET /x?token=***&page=2"},
+		{"password hash", "userPassword: {SSHA}X5/DBrWPOQQaI", "userPassword: ***"},
+		{"env, short word", "DB_PASSWORD=abc", "DB_PASSWORD=***"},
+
 		// 3. password in an address
 		{"postgres", "postgres://user:" + pw + "@host/db", "postgres://user:***@host/db"},
 		{"mysql", "mysql://root:" + pw + "@127.0.0.1:3306/x", "mysql://root:***@127.0.0.1:3306/x"},
@@ -99,8 +141,16 @@ func untouchedLines() []string {
 		"password: string;", "token: Option<String>,", "password: str = None", "token *string `json:\"token\"`", `if token == "" {`,
 		"func (t Token) Secret() string { return t.secret }", "case Token::Eof => 1,", "std::string token = next123();",
 		"invalid token: unexpected end", "Error: secret: not found", "--password string   Password for the db", "  --token TOKEN  Token to use",
-		"the --password flag and --token are optional", `"password": "Password is required"`, `"token": "string"`, "secret: my-app-secret-v2",
-		`"secret": "db-creds-20240101"`, "USE_TOKEN=true", "TOKEN=1", "TOKEN_COUNT=123456", "password_hash: bcrypt12",
+		"the --password flag and --token are optional", `"password": "Password is required"`, `"token": "string"`,
+		"--token --verbose", "docker build --secret id=npmrc,src=.npmrc .",
+		"password: str", "password: None", "password: null,", "password: true", "password: required", "password: password,", "token: accessToken,",
+		"token: expired", "password: must be at least 8 characters", "The password: it must be long", "password: $DB_PASSWORD", "password: get_password()",
+		"login(user, password=pw)", "password: config.db.password", "password: *default", "password: |", "token: 4096", "unexpected token: identifier in line 3",
+		"  id-token: write", "passwd: compat", "passwd: files systemd", "bob ALL=(ALL) NOPASSWD: ALL", "bob ALL=(ALL) NOPASSWD:ALL", "credentials: 'include',",
+		"self.token = token", "this.password = password", "SIOCGLIFTOKEN = -0x3f879678", "LastToken = -2", "tool [--hw-passphrase HW_PASSPHRASE]",
+		`password: "Enter the password for this host"`, "- regex: 'MY_TOKEN=\\S+'", "setting (Pre)-Master-Secret log filename", "def login(user, password=None):",
+		`  "jsonwebtoken": "^9.0.2",`, `<a accesskey="n" rel="next">`,
+		"USE_TOKEN=true", "TOKEN=1", "TOKEN_COUNT=123456", "password_hash: bcrypt12",
 		"PrivateKey: testRSA2048PrivateKey,", "pkcs11:serial=1;token=PIV_II%20%28PIV%20Card%29;id=%01", `similar to "--password=" except the password`,
 		"--dhchap-secret=&lt;secret&gt;", `Sprintf("https://x-access-token:%[1]s@github.com/o/r", t)`,
 		"readonly STENCIL_PASS_DEPTH_PASS: 0x0B96;", "a.addToken=mT2x4567,Zi(r.display.measure)&&(b=at(m,r.doc))",
@@ -171,7 +221,7 @@ func TestMaskingWriter_LeavesLookalikesAlone(t *testing.T) {
 func TestMaskingWriter_EverySplitGivesTheSameOutput(t *testing.T) {
 	var lines []string
 	for _, c := range secretCases() {
-		lines = append(lines, "some text before it "+c.in+" and more words after it")
+		lines = append(lines, c.in, "some text before it "+c.in+" and more words after it")
 	}
 	lines = append(lines, untouchedLines()...)
 	for _, line := range lines {
@@ -340,5 +390,38 @@ func TestJudgePayload_HidesPlainWordsAfterSecretNames(t *testing.T) {
 	got := BuildJudgePayload(Call{Input: "password: correcthorse"}, 4096).Input
 	if strings.Contains(got, "correcthorse") {
 		t.Errorf("sent to the judge: %q", got)
+	}
+}
+
+// Up to 1.3 a catch-all pattern hid every word after these names. Whatever
+// real secret it hid must stay hidden now that it is gone.
+func TestMaskingWriter_HidesEverySecretTheOldPatternHid(t *testing.T) {
+	names := []string{"api_key", "apikey", "API_KEY", "secret", "password", "passwd", "token", "credential",
+		"DB_PASSWORD", "client_secret", "accessToken", "mysecret", "x-token", "Password", "AWS_SECRET"}
+	values := []string{"correcthorse", "admin", "abc", "my-secret", "CORRECTHORSE", "CorrectHorse", "correct-horse-battery", "correct_horse", "hunter2",
+		"s3cretvalue9XkQ", "p@ssw0rd!", "4711823", "a1b2c3d4e5f60718", "Zm9vYmFyYmF6cXV4", "my.dotted.word9", "{SSHA}X5/DBrWPOQQaI", "Tr0ub4dor&3", "x/y+z=="}
+	shapes := []string{"%s: %s", "%s=%s", "%s = %s", "%s:%s", "  %s: %s", "- %s: %s", "%s: %s,", "%s=%s  # note", "%s: \"%s\"", "%s='%s'", "%s = \"%s\"",
+		"\"%s\": \"%s\"", "  \"%s\": \"%s\",", "{\"%s\":\"%s\",\"user\":\"bob\"}", "{\"user\": \"bob\", \"%s\": \"%s\"}", "export %s=%s", "ENV %s=%s",
+		"set %s=%s", "host=db %s=%s user=bob", "https://h.example/x?%s=%s&page=2", "app.db.%s=%s", "cfg.yml:3:  %s: %s", "+%s=%s", "connect(%s=\"%s\")", "%s: %s\r", "%s=%s;"}
+	known := map[string]string{ // shown now, with the reason
+		"my.dotted.word9": "reads like code",
+	}
+	old := domain.MaskStdout{Patterns: []domain.MaskPattern{oldNamePattern}}
+	shown := map[string]int{}
+	for _, name := range names {
+		for _, value := range values {
+			for _, shape := range shapes {
+				line := fmt.Sprintf(shape, name, value)
+				if strings.Contains(maskOnce(t, old, line), value) {
+					continue
+				}
+				if out := maskOnce(t, defaultMask(), line); strings.Contains(out, value) && known[value] == "" {
+					shown[fmt.Sprintf(shape, "NAME", value)]++
+					if len(shown) < 60 {
+						t.Errorf("shown: %q", out)
+					}
+				}
+			}
+		}
 	}
 }

@@ -223,9 +223,11 @@ OUTPUT MASKING (mask_stdout)
     secret_value  --api-key VALUE, API_KEY=VALUE, "password": "VALUE"
                                                → --api-key ***, API_KEY=***, "password": "***"
 
-  secret_value goes by the name (…token, …secret, …password, api_key, …) and by
-  the look of the value. References ($API_KEY, <your-key>, getToken()), paths and
-  plain words stay; only NAME=word and --name=word hide a plain word too.
+  secret_value goes by the name (…token, …secret, …password, api_key, …). Any
+  value is hidden after a flag (--api-key x), in quotes, in name=x, and on a line
+  that is only the pair (password: x). In a sentence or code only values that look
+  generated are. References ($API_KEY, <your-key>, getToken()), types (string,
+  null), paths and names like --token-limit stay.
 
   All 16 presets are enabled by default for new configs (aigate init). Older
   configs keep their list: aigate doctor names what is missing and

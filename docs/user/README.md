@@ -370,9 +370,18 @@ mask_stdout:
 `secret_value` looks at two things:
 
 - **The name** ends in `token`, `secret`, `password`, `passphrase`, `credential`, `api_key`, `access_key`, `private_key` or the like, in any spelling (`apiKey`, `X-Api-Key`, `DB_PASSWORD`). `--token-limit`, `max_tokens` and `--password-file` are other names.
-- **The value** looks like a secret. References and code stay: `API_KEY=$API_KEY`, `${TOKEN}`, `<your-key>`, `token = getToken()`, paths, addresses.
+- **How the value is written.** Where it can only be a value, a plain word is hidden too:
 
-A plain word is hidden after `NAME=` in capitals and after `--name=`, where it can only be a value (`DB_PASSWORD=correcthorse`). Elsewhere it stays, because it is usually prose or a type (`password: string`), so `password: correcthorse` is shown. Add a custom pattern if you need it hidden.
+| Written as | Example | Shown |
+|---|---|---|
+| after a flag, with a space or `=` | `run --api-key s3cret next` | `run --api-key *** next` |
+| in quotes, or `name=value` | `{"secret":"correcthorse"}`, `?token=abc123` | `{"secret":"***"}`, `?token=***` |
+| a line that is only the pair, as in YAML or `.env` (indent, list dash, trailing comma or comment allowed) | `password: correcthorse  # old` | `password: ***  # old` |
+| in a sentence or in code | `unexpected token: identifier in line 3` | unchanged, unless the value looks generated |
+
+These stay readable everywhere: references and calls (`$API_KEY`, `${TOKEN}`, `getToken()`, `cfg.db.password`), placeholders (`<your-key>`, `your-api-key-here`), types and states (`string`, `None`, `null`, `true`, `required`, `expired`), paths, addresses, counts (`token: 4096`).
+
+It goes by one line at a time, so two mistakes are possible. Code that looks like a config line is hidden (`s.secret = psk`). A dotted password after `password:` can pass for code (`password: my.dotted.word`) and stay; put it in quotes or add a custom pattern.
 
 All presets are on by default for new configs (`aigate init`). A config
 from an older aigate keeps its list; `aigate doctor` names the formats it
@@ -381,7 +390,6 @@ never changes a config on its own. The upgrade also removes the
 `(?:api_?key|secret|password|…)` pattern that versions up to 1.3 wrote into
 every config, if you never edited it: `secret_value` takes its place, keeps
 the name visible and no longer hides code such as `token = getToken()`.
-Unlike the old pattern it shows plain words after `password:` (see above).
 
 Update aigate first wherever the same config is used: version 1.3 and older
 don't know the new names, and a preset name aigate doesn't know turns masking
