@@ -409,7 +409,7 @@ func TestSandbox_MaskStdout_DefaultConfig(t *testing.T) {
 	}
 
 	for _, block := range []string{"7", "1000", "8192"} { // dd writes in blocks of this size
-		cmd := exec.Command(bin, "run", "--", "/bin/dd", "if=in.txt", "bs="+block)
+		cmd := exec.Command(bin, "run", "--", "/bin/sh", "-c", "dd if=in.txt bs="+block+" 2>/dev/null") // dd counts on stderr
 		cmd.Dir, cmd.Env = work, env
 		out, err := cmd.Output()
 		if err != nil {
