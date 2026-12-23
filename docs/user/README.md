@@ -381,7 +381,7 @@ mask_stdout:
 
 These stay readable everywhere: references and calls (`$API_KEY`, `${TOKEN}`, `getToken()`, `cfg.db.password`), placeholders (`<your-key>`, `your-api-key-here`), types and states (`string`, `None`, `null`, `true`, `required`, `expired`), paths, addresses, counts (`token: 4096`).
 
-It goes by one line at a time, so two mistakes are possible. Code that looks like a config line is hidden (`s.secret = psk`). A dotted password after `password:` can pass for code (`password: my.dotted.word`) and stay; put it in quotes or add a custom pattern.
+It judges one line at a time, so it can be wrong. Code that looks like a config line is hidden (`s.secret = psk`). Without quotes, a password of dotted words (`password: my.dotted.word`) passes for code, and one of several words (`password: correct horse battery`) or a plain word inside a sentence passes for prose; these are shown. Quotes or a custom pattern hide them.
 
 All presets are on by default for new configs (`aigate init`). A config
 from an older aigate keeps its list; `aigate doctor` names the formats it

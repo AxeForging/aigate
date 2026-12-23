@@ -583,6 +583,10 @@ func TestSandbox_MaskStdout_BrokenConfig(t *testing.T) {
 				t.Errorf("warned %d times, want %d:\n%s", said, want, stderr.String())
 			}
 
+			if _, banner, _ := strings.Cut(stderr.String(), "[aigate] mask_stdout: "); strings.Contains(strings.SplitN(banner, "\n", 2)[0], "nope") {
+				t.Errorf("banner lists a preset that isn't in use: %s", banner)
+			}
+
 			doc := exec.Command(bin, "doctor", "--offline", "--json")
 			doc.Dir, doc.Env = work, cmd.Env
 			report, _ := doc.Output()

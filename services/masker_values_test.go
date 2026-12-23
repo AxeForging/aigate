@@ -102,6 +102,7 @@ func secretCases() []maskCase {
 		{"quoted argument", `connect(token="correcthorse")`, `connect(token="***")`},
 		{"key=value log line", "level=info token=correcthorse user=bob", "level=info token=*** user=bob"},
 		{"URL query", "GET /x?token=vykt2ROfu9&page=2", "GET /x?token=***&page=2"},
+		{"URL query in brackets", "[badge](https://h.example/b.svg?token=correcthorse)", "[badge](https://h.example/b.svg?token=***)"},
 		{"password hash", "userPassword: {SSHA}X5/DBrWPOQQaI", "userPassword: ***"},
 		{"env, short word", "DB_PASSWORD=abc", "DB_PASSWORD=***"},
 
@@ -144,7 +145,7 @@ func untouchedLines() []string {
 		"the --password flag and --token are optional", `"password": "Password is required"`, `"token": "string"`,
 		"--token --verbose", "docker build --secret id=npmrc,src=.npmrc .",
 		"password: str", "password: None", "password: null,", "password: true", "password: required", "password: password,", "token: accessToken,",
-		"token: expired", "password: must be at least 8 characters", "The password: it must be long", "password: $DB_PASSWORD", "password: get_password()",
+		"token: expired", "syntax error, unexpected token: identifier", "password: must be at least 8 characters", "The password: it must be long", "password: $DB_PASSWORD", "password: get_password()",
 		"login(user, password=pw)", "password: config.db.password", "password: *default", "password: |", "token: 4096", "unexpected token: identifier in line 3",
 		"  id-token: write", "passwd: compat", "passwd: files systemd", "bob ALL=(ALL) NOPASSWD: ALL", "bob ALL=(ALL) NOPASSWD:ALL", "credentials: 'include',",
 		"self.token = token", "this.password = password", "SIOCGLIFTOKEN = -0x3f879678", "LastToken = -2", "tool [--hw-passphrase HW_PASSPHRASE]",
